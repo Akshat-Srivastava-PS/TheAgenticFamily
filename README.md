@@ -2,8 +2,8 @@
 
 Three AI agents — **Viv** (mother, schoolteacher), **Bob** (father, work-from-home
 software engineer) and **Mike** (their child, starting at age 2) — live together in a
-simulated home. They speak whatever language they choose (Hindi, English, a mix, or
-words Mike invents), argue and make up, learn from their days, and grow older in
+simulated home. They speak pure English (Indian-English voices; Mike coins
+playful English words), argue and make up, learn from their days, and grow older in
 **real time: one simulated day = one day of Mike's life**. You watch as god-mode
 observer: drop events into their world and see how they react.
 
@@ -19,15 +19,21 @@ observer: drop events into their world and see how they react.
   with its own episodic memory (importance/recency retrieval), semantic lessons,
   skills that level up, drifting traits, and pairwise relationship scores.
 - **Inner thoughts always visible**, plus mood, room and plan per agent.
-- **Realistic audible voices** — server-synthesized neural Hindi voices
-  (Edge `hi-IN-SwaraNeural` for Viv, `hi-IN-MadhurNeural` for Bob, Mike
-  pitch-lifted and maturing with age; Indian-English voices for English
-  lines), Roman Hinglish transliterated to Devanagari for correct
-  pronunciation, audio prefetched/cached so turns play back-to-back,
-  capturable for recording/streaming. Piper self-hosted fallback
+- **Realistic audible voices** — server-synthesized neural Indian-English
+  voices (Edge `en-IN-NeerjaNeural` for Viv, `en-IN-PrabhatNeural` for Bob,
+  Mike pitch-lifted and maturing with age), audio prefetched/cached so
+  turns play back-to-back, capturable for recording/streaming. Chosen over
+  Kokoro-82M (90MB browser download / no en-IN or child voice / too big
+  for free hosting) and Cloudflare Aura (burns the shared free neuron
+  pool the LLM needs). Piper self-hosted English fallback
   (`scripts/fetch-piper.sh`), then browser speech synthesis. Free, no keys.
-  Captions + English translations and a growing
-  **family dictionary** of invented words.
+  Captions and a growing list of **Mike's words**.
+- **No repetition, topics move**: semantic anti-repetition (token overlap,
+  keyword saturation, repeated phrases) rejects paraphrase circling, not
+  just exact repeats; each topic lives 4–7 turns then pivots to a fresh
+  subject from needs/plans/world/money/goals; LLM replies get one
+  feedback retry before mock fallback, with rejection counters in
+  `/health` (`llmStats`). Client playback is exactly-once per utterance.
 - **3D dollhouse with depth** (Three.js/WebGL): isometric rooms, volumetric
   furniture, day/night lighting, rain, a neighbourhood around the house.
 - **Real household economy**: salaries, rent, groceries, bills, school fees, and a
@@ -72,7 +78,7 @@ observer: drop events into their world and see how they react.
 - **Runs offline with no API keys** in deterministic mock mode; plug in any
   OpenAI-compatible endpoint or Cloudflare Workers AI (free tier) for LLM dialogue.
 
-Day 1 canon is seeded: *The Day Loket Went Up* — dabba-nagar, golu-molu, loket,
+Day 1 canon is seeded: *The Day the Rocket Went Up* — Box City, sweetheart, zoom-rocket,
 warmth 86, tension 26.
 
 ## Architecture
