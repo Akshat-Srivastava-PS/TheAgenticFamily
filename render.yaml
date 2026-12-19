@@ -11,6 +11,10 @@ services:
         value: "24"
       - key: DB_PATH
         value: ./data/family.db
+      # Durable state in Neon free Postgres — set in the dashboard,
+      # never in git. Without it the world resets on every restart.
+      - key: DATABASE_URL
+        sync: false
       # Optional LLM keys — set in the Render dashboard, never in git.
       - key: OPENAI_API_KEY
         sync: false
@@ -24,6 +28,11 @@ services:
         value: "@cf/meta/llama-3.1-8b-instruct-fp8-fast"
       - key: BEAT_SECONDS
         value: "40"
+      # Beat budget protecting the shared Cloudflare free pool.
+      - key: LLM_DAILY_CALL_BUDGET
+        value: "600"
+      - key: UNWATCHED_BEAT_SECONDS
+        value: "300"
       - key: SIM_MINUTES_PER_BEAT
         value: "3"
       # Realistic voices: Edge neural Hindi TTS (free, no key).

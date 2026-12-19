@@ -134,8 +134,19 @@ npm test               # vitest: engine, economy, memory
 ## Deploy (free tier)
 
 - **Backend + frontend, one service**: Render free tier via `render.yaml`
-  (health check `/health`). Note: free-tier disk is ephemeral — for durable
-  state attach a persistent disk or point `DB_PATH` at mounted storage.
+  (health check `/health`). Free-tier disk is ephemeral, so durable state
+  lives in **Neon free Postgres**: create a free Neon project, set its
+  connection string as `DATABASE_URL` in the Render dashboard (never in
+  git). The world (day, Mike's age anchor, memories, economy, events,
+  LLM budget) persists in an `agentic_family_state` JSONB row across
+  restarts. Without `DATABASE_URL` it falls back to local SQLite.
+- **Beat budget**: the Cloudflare free pool (10,000 neurons/day,
+  account-wide, resets 00:00 UTC) is protected by watched/unwatched
+  cadence (unwatched beats every `UNWATCHED_BEAT_SECONDS`, default 300s),
+  a daily LLM call cap (`LLM_DAILY_CALL_BUDGET`, default 600), and a
+  circuit breaker that stops LLM attempts after a 429 quota error until
+  the reset. `/health` reports budget, breaker, persistence and viewer
+  state. Mock beats keep the house alive when the LLM is gated.
 - **Frontend on Vercel** (optional): `vercel.json` builds the client and proxies
   `/api` to the Render service; update the Render URL there after first deploy.
 - Set LLM keys in the host dashboard only — never in git. See `.env.example`.
