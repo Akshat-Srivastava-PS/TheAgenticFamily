@@ -176,7 +176,7 @@ export async function runBeat(state: FamilyState, opts: BeatOptions = {}): Promi
     });
   } else {
     state.hour = Math.floor(total / 60);
-    state.minute = total % 60;
+    state.minute = Math.round((total % 60) * 10) / 10;
     ageEveryone(state, ageDays);
   }
   return lines;

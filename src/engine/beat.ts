@@ -25,6 +25,7 @@ export function ensureStateShape(state: FamilyState): FamilyState {
   state.lastBeatAt ??= null;
   state.lastBeatSource ??= null;
   state.lastTopic ??= null;
+  state.lastLlmError ??= null;
   state.today ??= [];
   state.queuedEvents ??= [];
   return state;
@@ -274,19 +275,21 @@ interface BeatDraft {
   newWord?: { word: string; meaning: string; coinedBy: string };
 }
 
-function mockDraft(state: FamilyState, events: string[], whisper: string | null): BeatDraft {
+function mockDraft(state: FamilyState, events: string[], whisper: string | null, speaker?: AgentId): BeatDraft {
   const beat = state.beatCount ?? 0;
   const period = periodOf(state.hour);
-  const recent = new Set(recentUtterances(state, 24).map((u) => norm(u.original)));
+  const recent = new Set(recentUtterances(state, 160).map((u) => norm(u.original)));
   const pool = SCENES.filter((s) => s.periods.includes(period));
 
-  for (let attempt = 0; attempt < 24; attempt++) {
-    const r = beatRng(state.day * 100003 + (beat + attempt * 131) * 977 + state.hour * 31 + 7);
+  for (let attempt = 0; attempt < 60; attempt++) {
+    const r = beatRng(state.day * 100003 + (Math.floor(beat / 3) + attempt * 131) * 977 + state.hour * 31 + 7);
     const pick = <T,>(arr: T[]): T => arr[Math.floor(r() * arr.length)];
-    // Rotate scenes by beat so topics keep changing; friction stays occasional.
-    let scene = pool[(beat + attempt) % pool.length];
-    if (scene.tone === 'friction' && beat % 7 !== 3 && attempt < 8) {
-      scene = pool[(beat + attempt + 1) % pool.length];
+    // One scene spans 3 consecutive turns (an exchange), then topics move
+    // on; friction stays occasional.
+    const sceneBeat = Math.floor(beat / 3);
+    let scene = pool[(sceneBeat + attempt) % pool.length];
+    if (scene.tone === 'friction' && sceneBeat % 7 !== 3 && attempt < 8) {
+      scene = pool[(sceneBeat + attempt + 1) % pool.length];
     }
     const person = pick(state.world).name;
     const slots: Slots = {
@@ -294,7 +297,7 @@ function mockDraft(state: FamilyState, events: string[], whisper: string | null)
       school: pick(SCHOOL), money: pick(MONEY), place: pick(PLACES), person,
       pct: String(houseGoalProgress(state.economy)), balance: formatINR(state.economy.balance),
     };
-    const variant = Math.floor((beat + attempt) / Math.max(1, pool.length)) % scene.lines.length;
+    const variant = Math.floor((Math.floor(beat / 3) + attempt) / Math.max(1, pool.length)) % scene.lines.length;
     const lines: BeatDraft['lines'] = scene.lines[(variant + attempt) % scene.lines.length]
       .map((l) => ({ ...l, original: fill(l.original, slots), translation: fill(l.translation, slots) }));
 
@@ -313,9 +316,12 @@ function mockDraft(state: FamilyState, events: string[], whisper: string | null)
       }
       lines.unshift(...react);
     }
-    if (lines.some((l) => recent.has(norm(l.original)))) continue;
+    // Only the line actually spoken this turn must be fresh; the rest of
+    // the scene exchange is upcoming turns, not repeats.
+    const spokenLine = speaker ? lines.find((l) => l.speaker === speaker) : lines[0];
+    if (spokenLine && recent.has(norm(spokenLine.original))) continue;
 
-    const rooms = scene.rooms[(beat + attempt) % scene.rooms.length];
+    const rooms = scene.rooms[(Math.floor(beat / 3) + attempt) % scene.rooms.length];
     const draft: BeatDraft = {
       topic: events.length ? `reacting: ${events[0]}` : scene.topic,
       tone: scene.tone,
@@ -352,121 +358,228 @@ function mockDraft(state: FamilyState, events: string[], whisper: string | null)
   };
 }
 
+
 // ---------------------------------------------------------------------------
-// LLM draft
+// Turn-taking: ONE freshly generated line per beat, reacting to the actual
+// previous line. The other two agents' thoughts in the same beat are their
+// listening reflections — what they made of what was just said — so the
+// client can show them listening, thinking, then answering in turn.
 // ---------------------------------------------------------------------------
 
-async function llmDraft(
-  state: FamilyState, provider: LlmProvider, events: string[], whisper: string | null,
-): Promise<BeatDraft | null> {
-  const recent = recentUtterances(state, 14);
-  const agents = AGENT_IDS.map((id) => {
-    const a = state.agents[id];
-    const mem = retrieveMemories(state.memories, id, state.day * 24 + state.hour, 2)
-      .map((m) => m.text).join(' | ');
-    return `${a.name} (${a.role}, age ${a.ageYears.toFixed(2)}, room ${a.room}, mood ${a.mood}, ` +
-      `needs energy ${Math.round(a.needs.energy)} hunger ${Math.round(a.needs.hunger)} ` +
-      `affection ${Math.round(a.needs.affection)} fun ${Math.round(a.needs.fun)}, ` +
-      `thought "${a.thought}", plan "${a.plan}", speaks ${a.languagePreference}, memories: ${mem || 'none'})`;
-  }).join('\n');
-  const system =
-    'You simulate one living minute in the home of Viv (mother, schoolteacher), Bob (father, WFH software engineer) ' +
-    'and Mike (their toddler son) in India. They are learning agents with real friction, affection, humour and ' +
-    'arguments that get repaired. Reply ONLY with one JSON object, no markdown: ' +
-    '{"topic":string,"tone":"warm|playful|friction|makeup|calm|busy",' +
-    '"moves":{"viv":room,"bob":room,"mike":room},' +
-    '"thoughts":{"viv":string,"bob":string,"mike":string},' +
-    '"plans":{"viv":string,"bob":string,"mike":string},' +
-    '"moods":{"viv":string,"bob":string,"mike":string},' +
-    '"utterances":[{"speaker":"viv|bob|mike","original":string,"translation":string,"language":string}],' +
-    '"warmthDelta":number,"tensionDelta":number,' +
-    '"newWord":{"word":string,"meaning":string,"coinedBy":string}|null}. ' +
-    'Rooms: kitchen, living, bedroom, kids, bathroom, garden, outside. Move people purposefully for what they are ' +
-    'doing (cooking->kitchen, story->kids/living, work->living/bedroom, play->garden/living, bath->bathroom, ' +
-    'sleep->bedroom/kids); at least one person should change room most beats unless asleep. ' +
-    '2-5 utterances, a real exchange where each line responds to the previous. They choose their language freely: ' +
-    'Hindi, English, Hinglish mix, or Mike\'s invented toddler words (loket = toy rocket, golu-molu = Viv\'s pet ' +
-    'name for Mike, dabba-nagar = the moving boxes). Translation always English. Vary topics: meals, work, school, ' +
-    'Mike\'s play, money/house fund, neighbours, plans, chores, dreams, small friction and making up. ' +
-    'NEVER repeat or paraphrase any line in the do-not-repeat list. Thoughts are inner monologue, distinct per person.';
-  const user =
-    `Day ${state.day}, ${String(state.hour).padStart(2, '0')}:${String(state.minute ?? 0).padStart(2, '0')}, ` +
-    `weather ${state.weather}, warmth ${Math.round(state.warmth)}, tension ${Math.round(state.tension)}.\n` +
-    `${agents}\nGoals: ${state.goals.map((g) => `${g.title} ${Math.round(g.progress)}%`).join('; ')}.\n` +
-    `Money: balance ${formatINR(state.economy.balance)}, house fund ${houseGoalProgress(state.economy)}% of goal.\n` +
-    `People in their world: ${state.world.map((p) => `${p.name} (${p.relation})`).join(', ')}.\n` +
-    `Family words: ${state.lexicon.slice(-8).map((l) => `${l.word}=${l.meaning}`).join('; ')}.\n` +
-    (events.length ? `GOD-MODE EVENT happening NOW, they must visibly react to it: ${events.join('; ')}\n` : '') +
-    (whisper ? `A whisper in Viv's mind she cannot shake: ${whisper}\n` : '') +
-    `Do-not-repeat recent lines:\n${recent.map((u) => `- ${u.speaker}: ${u.original}`).join('\n') || '- none'}`;
-  let reply: string | null = null;
-  try {
-    reply = await provider.complete(system, user);
-  } catch {
-    return null;
+/** Next speaker in rotation; nobody speaks twice in a row. */
+export function chooseNextSpeaker(state: FamilyState): AgentId {
+  const recent = recentUtterances(state, 6).filter((u) => u.speaker !== 'world');
+  const last = recent[recent.length - 1]?.speaker as AgentId | undefined;
+  if (!last || !AGENT_IDS.includes(last)) return 'viv';
+  return AGENT_IDS[(AGENT_IDS.indexOf(last) + 1) % AGENT_IDS.length];
+}
+
+export interface ParsedTurn {
+  topic: string; tone: Tone;
+  moves: Partial<Record<AgentId, Room>>;
+  thoughts: Partial<Record<AgentId, string>>;
+  plans: Partial<Record<AgentId, string>>;
+  moods: Partial<Record<AgentId, string>>;
+  line: { speaker: AgentId; original: string; translation: string; language: string };
+  warmthDelta: number; tensionDelta: number;
+  newWord?: { word: string; meaning: string; coinedBy: string };
+}
+
+const TONES: Tone[] = ['warm', 'playful', 'friction', 'makeup', 'calm', 'busy'];
+function pickStrings(v: unknown): Partial<Record<AgentId, string>> {
+  const r = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>;
+  const out: Partial<Record<AgentId, string>> = {};
+  for (const id of AGENT_IDS) {
+    if (typeof r[id] === 'string' && (r[id] as string).trim()) out[id] = (r[id] as string).trim().slice(0, 220);
   }
-  if (!reply) return null;
-  try {
-    const start = reply.indexOf('{');
-    const end = reply.lastIndexOf('}');
-    if (start < 0 || end <= start) return null;
-    const parsed = JSON.parse(reply.slice(start, end + 1)) as Record<string, unknown>;
-    const recentSet = new Set(recent.map((u) => norm(u.original)));
-    const rawLines = Array.isArray(parsed.utterances) ? parsed.utterances : [];
-    const lines: BeatDraft['lines'] = [];
-    const seenHere = new Set<string>();
-    for (const raw of rawLines.slice(0, 6)) {
-      const u = raw as Record<string, unknown>;
-      const speaker = u.speaker as AgentId;
-      const original = String(u.original ?? '').trim().slice(0, 240);
-      if (!AGENT_IDS.includes(speaker) || !original) continue;
-      const key = norm(original);
-      if (recentSet.has(key) || seenHere.has(key)) continue;
-      seenHere.add(key);
-      lines.push({
-        speaker, original,
-        translation: String(u.translation ?? original).trim().slice(0, 240) || original,
-        language: String(u.language ?? 'mixed').slice(0, 40),
-      });
-      if (lines.length >= 5) break;
+  return out;
+}
+
+/**
+ * Tolerant extraction of one turn from a model reply. Small models wrap
+ * JSON in fences/prose, add trailing commas, or get truncated at the token
+ * cap — all of those used to silently drop the whole beat to mock. Now:
+ * strict parse first, then repaired JSON, then regex salvage of the line
+ * itself from a truncated object.
+ */
+export function parseTurnReply(
+  reply: string,
+  expectedSpeaker: AgentId,
+  recentOriginals: string[] = [],
+): ParsedTurn | null {
+  const recentSet = new Set(recentOriginals.map(norm));
+  const usable = (speaker: unknown, original: unknown): original is string =>
+    AGENT_IDS.includes(speaker as AgentId) &&
+    typeof original === 'string' && original.trim().length > 0 &&
+    !recentSet.has(norm(original));
+
+  const fromObject = (parsed: Record<string, unknown>): ParsedTurn | null => {
+    // Accept both the single-line schema and the older utterances[] schema.
+    let raw: Record<string, unknown> | null = null;
+    if (usable(parsed.speaker, parsed.original)) raw = parsed;
+    else if (Array.isArray(parsed.utterances)) {
+      raw = (parsed.utterances as Record<string, unknown>[])
+        .find((u) => usable(u?.speaker, u?.original)) ?? null;
     }
-    if (lines.length < 2) return null;
-    const rec = (v: unknown): Record<string, string> =>
-      (v && typeof v === 'object' ? v as Record<string, string> : {});
-    const movesRaw = rec(parsed.moves);
+    if (!raw) return null;
+    const movesRaw = (parsed.moves && typeof parsed.moves === 'object'
+      ? parsed.moves : {}) as Record<string, unknown>;
     const moves: Partial<Record<AgentId, Room>> = {};
     for (const id of AGENT_IDS) {
       if (ROOMS.includes(movesRaw[id] as Room)) moves[id] = movesRaw[id] as Room;
     }
-    const pickStrings = (v: unknown) => {
-      const r = rec(v);
-      const out: Partial<Record<AgentId, string>> = {};
-      for (const id of AGENT_IDS) if (typeof r[id] === 'string' && r[id].trim()) out[id] = r[id].trim().slice(0, 220);
-      return out;
-    };
-    const tones: Tone[] = ['warm', 'playful', 'friction', 'makeup', 'calm', 'busy'];
     const nw = parsed.newWord as { word?: string; meaning?: string; coinedBy?: string } | null;
+    const original = String(raw.original).trim().slice(0, 240);
     return {
       topic: String(parsed.topic ?? 'a living moment').slice(0, 80),
-      tone: tones.includes(parsed.tone as Tone) ? parsed.tone as Tone : 'calm',
+      tone: TONES.includes(parsed.tone as Tone) ? parsed.tone as Tone : 'calm',
       moves,
       thoughts: pickStrings(parsed.thoughts),
       plans: pickStrings(parsed.plans),
       moods: pickStrings(parsed.moods),
-      lines,
+      line: {
+        speaker: raw.speaker as AgentId,
+        original,
+        translation: String(raw.translation ?? original).trim().slice(0, 240) || original,
+        language: String(raw.language ?? 'mixed').slice(0, 40),
+      },
       warmthDelta: clamp(Number(parsed.warmthDelta ?? 0) || 0, -6, 6),
       tensionDelta: clamp(Number(parsed.tensionDelta ?? 0) || 0, -6, 6),
-      newWord: nw?.word && nw?.meaning && !state.lexicon.some((l) => l.word === nw.word)
+      newWord: nw?.word && nw?.meaning
         ? { word: String(nw.word).slice(0, 40), meaning: String(nw.meaning).slice(0, 120), coinedBy: String(nw.coinedBy ?? 'Mike').slice(0, 40) }
         : undefined,
     };
-  } catch {
+  };
+
+  const text = reply.replace(/```(?:json)?/gi, '').trim();
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start >= 0 && end > start) {
+    const slice = text.slice(start, end + 1);
+    for (const candidate of [slice, slice.replace(/,\s*([}\]])/g, '$1')]) {
+      try {
+        const turn = fromObject(JSON.parse(candidate) as Record<string, unknown>);
+        if (turn) return turn;
+      } catch { /* try next repair */ }
+    }
+  }
+  // Salvage from truncation: pull speaker/original/translation fields out
+  // of a partial object even when the closing braces never arrived.
+  const field = (name: string): string | null => {
+    const m = text.match(new RegExp(`"${name}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"`));
+    if (!m) return null;
+    try { return JSON.parse(`"${m[1]}"`) as string; } catch { return m[1]; }
+  };
+  const speaker = field('speaker') ?? expectedSpeaker;
+  const original = field('original');
+  if (original && usable(speaker, original)) {
+    return {
+      topic: field('topic') ?? 'a living moment', tone: 'calm', moves: {},
+      thoughts: {}, plans: {}, moods: {},
+      line: {
+        speaker: speaker as AgentId, original: original.trim().slice(0, 240),
+        translation: (field('translation') ?? original).trim().slice(0, 240),
+        language: field('language') ?? 'mixed',
+      },
+      warmthDelta: 0, tensionDelta: 0,
+    };
+  }
+  return null;
+}
+
+async function llmTurn(
+  state: FamilyState, provider: LlmProvider, speaker: AgentId,
+  events: string[], whisper: string | null,
+): Promise<ParsedTurn | null> {
+  const recent = recentUtterances(state, 10);
+  const last = recent[recent.length - 1];
+  const listeners = AGENT_IDS.filter((id) => id !== speaker);
+  const who = AGENT_IDS.map((id) => {
+    const a = state.agents[id];
+    const mem = retrieveMemories(state.memories, id, state.day * 24 + state.hour, 1)
+      .map((m) => m.text).join(' ');
+    return `${a.name} (${a.role}, ${a.ageYears.toFixed(1)}y, ${a.room}, ${a.mood}, ` +
+      `energy ${Math.round(a.needs.energy)} hunger ${Math.round(a.needs.hunger)} ` +
+      `affection ${Math.round(a.needs.affection)} fun ${Math.round(a.needs.fun)}, ` +
+      `thought "${a.thought}", plan "${a.plan}", speaks ${a.languagePreference}${mem ? `, remembers: ${mem}` : ''})`;
+  }).join('\n');
+  const system =
+    'You simulate a living home in India: Viv (mother, schoolteacher), Bob (father, WFH software engineer), ' +
+    'Mike (toddler son). Real friction, affection, humour, arguments that get repaired. ' +
+    `It is now ${state.agents[speaker].name}'s turn to speak ONE line, freshly reacting to what was just said. ` +
+    'Reply ONLY with one compact JSON object, no markdown: ' +
+    `{"topic":string,"tone":"warm|playful|friction|makeup|calm|busy",` +
+    `"speaker":"${speaker}","original":string,"translation":string,"language":string,` +
+    '"moves":{"viv":room,"bob":room,"mike":room},' +
+    '"thoughts":{"viv":string,"bob":string,"mike":string},' +
+    '"warmthDelta":number,"tensionDelta":number}. ' +
+    'Rooms: kitchen, living, bedroom, kids, bathroom, garden, outside. Move people purposefully ' +
+    '(cooking->kitchen, story->kids, work->living/bedroom, play->garden/living, bath->bathroom, sleep->bedroom/kids). ' +
+    `thoughts: ${listeners.map((id) => state.agents[id].name).join(' and ')} are LISTENING — their thoughts must ` +
+    'reflect on what they just heard and what they might say next; the speaker\'s thought is their inner monologue. ' +
+    'Language is their free choice: Hindi, English, Hinglish, or Mike\'s invented words ' +
+    '(loket = toy rocket, golu-molu = Viv\'s pet name for Mike, dabba-nagar = moving boxes). Translation always English. ' +
+    'Keep the line short and natural, like real speech. NEVER repeat or paraphrase the do-not-repeat lines.';
+  const user =
+    `Day ${state.day} ${String(state.hour).padStart(2, '0')}:${String(state.minute ?? 0).padStart(2, '0')}, ` +
+    `${state.weather}, warmth ${Math.round(state.warmth)}, tension ${Math.round(state.tension)}, ` +
+    `balance ${formatINR(state.economy.balance)}, house fund ${houseGoalProgress(state.economy)}%.\n${who}\n` +
+    `Goals: ${state.goals.map((g) => `${g.title} ${Math.round(g.progress)}%`).join('; ')}.\n` +
+    `World: ${state.world.map((p) => `${p.name} (${p.relation})`).join(', ')}. ` +
+    `Words: ${state.lexicon.slice(-6).map((l) => `${l.word}=${l.meaning}`).join('; ')}.\n` +
+    (events.length ? `GOD-MODE EVENT happening NOW — react to it visibly: ${events.join('; ')}\n` : '') +
+    (whisper ? `A whisper in Viv's mind: ${whisper}\n` : '') +
+    `Conversation so far:\n${recent.map((u) => `- ${u.speaker}: ${u.original}`).join('\n') || '- (silence)'}\n` +
+    (last ? `Just said by ${last.speaker}: "${last.original}" — ${state.agents[speaker].name} responds to THAT.\n` : '') +
+    `Do-not-repeat: ${recent.map((u) => u.original).join(' | ') || 'none'}`;
+  let reply: string | null = null;
+  try {
+    reply = await provider.complete(system, user, { maxTokens: 380 });
+  } catch (err) {
+    provider.lastError = `provider threw: ${(err as Error).message}`.slice(0, 300);
     return null;
   }
+  if (!reply) return null; // provider.lastError already describes why
+  const turn = parseTurnReply(reply, speaker, recent.map((u) => u.original));
+  if (!turn) {
+    provider.lastError = `unparseable/repeat LLM reply (${reply.length} chars): ${reply.slice(0, 120).replace(/\s+/g, ' ')}`;
+    return null;
+  }
+  if (turn.newWord && state.lexicon.some((l) => l.word === turn.newWord!.word)) turn.newWord = undefined;
+  return turn;
+}
+
+/** Mock turn: one line from a scene that stays coherent across 3 turns. */
+function mockTurn(
+  state: FamilyState, speaker: AgentId, events: string[], whisper: string | null,
+): ParsedTurn {
+  const draft = mockDraft(state, events, whisper, speaker);
+  const spoken = draft.lines.filter((l) => l.speaker !== 'world');
+  // The chosen speaker's line from this scene's exchange, so mock turns
+  // follow the same rotation and each line answers the previous one.
+  const line = spoken.find((l) => l.speaker === speaker) ?? spoken[0];
+  // Listeners visibly think about what they just heard before answering.
+  const lastHeard = recentUtterances(state, 4).filter((u) => u.speaker !== 'world').pop();
+  const thoughts = { ...draft.thoughts };
+  if (lastHeard && lastHeard.speaker !== speaker) {
+    for (const id of AGENT_IDS) {
+      if (id === speaker) continue;
+      const heard = lastHeard.original.length > 42
+        ? `${lastHeard.original.slice(0, 42)}…` : lastHeard.original;
+      thoughts[id] = `${draft.thoughts[id] ?? ''} (${state.agents[lastHeard.speaker as AgentId].name} said "${heard}" — my turn soon.)`.trim();
+    }
+  }
+  return {
+    topic: draft.topic, tone: draft.tone, moves: draft.moves,
+    thoughts, plans: draft.plans, moods: draft.moods,
+    line: { speaker: line.speaker as AgentId, original: line.original, translation: line.translation, language: line.language },
+    warmthDelta: draft.warmthDelta, tensionDelta: draft.tensionDelta,
+    newWord: draft.newWord,
+  };
 }
 
 // ---------------------------------------------------------------------------
-// Apply a beat
+// Apply one turn
 // ---------------------------------------------------------------------------
 
 export interface BeatResult { lines: Utterance[]; topic: string; source: string }
@@ -480,15 +593,21 @@ export async function generateBeat(
   const whisper = state.whisper;
   state.whisper = null;
   const provider = opts.provider ?? getProvider();
+  const speaker = chooseNextSpeaker(state);
 
-  let draft: BeatDraft | null = null;
+  let turn: ParsedTurn | null = null;
   let source = 'mock';
   if (provider.name !== 'mock') {
-    draft = await llmDraft(state, provider, events, whisper);
-    if (draft) source = provider.name;
+    turn = await llmTurn(state, provider, speaker, events, whisper);
+    if (turn) {
+      source = provider.name;
+      state.lastLlmError = provider.lastError ?? null;
+    } else {
+      state.lastLlmError = provider.lastError ?? 'LLM turn failed without a reason';
+    }
   }
-  if (!draft) {
-    draft = mockDraft(state, events, whisper);
+  if (!turn) {
+    turn = mockTurn(state, speaker, events, whisper);
     source = provider.name === 'mock' ? 'mock' : 'mock-fallback';
   }
 
@@ -497,55 +616,62 @@ export async function generateBeat(
   const now = opts.now ?? Date.now();
   state.lastBeatAt = new Date(now).toISOString();
   state.lastBeatSource = source;
-  state.lastTopic = draft.topic;
+  state.lastTopic = turn.topic;
 
   const night = periodOf(state.hour) === 'night';
   for (const id of AGENT_IDS) {
     const a = state.agents[id];
-    if (draft.moves[id]) a.room = draft.moves[id]!;
-    if (draft.thoughts[id]) a.thought = draft.thoughts[id]!;
-    if (draft.plans[id]) a.plan = draft.plans[id]!;
-    if (draft.moods[id]) a.mood = draft.moods[id]!;
-    a.needs.hunger = clamp(a.needs.hunger + (draft.topic.includes('cooking') ? -18 : 1.4));
-    a.needs.energy = clamp(a.needs.energy + (night ? 5 : -0.9));
-    a.needs.fun = clamp(a.needs.fun + (draft.tone === 'playful' ? 4 : draft.tone === 'busy' ? -2 : 0.6));
-    a.needs.affection = clamp(a.needs.affection + (draft.tone === 'warm' || draft.tone === 'makeup' ? 2.5 : draft.tone === 'friction' ? -2 : 0.4));
-    a.needs.autonomy = clamp(a.needs.autonomy + (id === 'mike' ? 0.3 : -0.2));
+    if (turn.moves[id]) a.room = turn.moves[id]!;
+    if (turn.thoughts[id]) a.thought = turn.thoughts[id]!;
+    if (turn.plans[id]) a.plan = turn.plans[id]!;
+    if (turn.moods[id]) a.mood = turn.moods[id]!;
+    a.needs.hunger = clamp(a.needs.hunger + (turn.topic.includes('cooking') ? -6 : 0.5));
+    a.needs.energy = clamp(a.needs.energy + (night ? 1.8 : -0.3));
+    a.needs.fun = clamp(a.needs.fun + (turn.tone === 'playful' ? 1.5 : turn.tone === 'busy' ? -0.7 : 0.2));
+    a.needs.affection = clamp(a.needs.affection + (turn.tone === 'warm' || turn.tone === 'makeup' ? 0.9 : turn.tone === 'friction' ? -0.7 : 0.15));
+    a.needs.autonomy = clamp(a.needs.autonomy + (id === 'mike' ? 0.1 : -0.07));
     for (const other of Object.keys(a.relationships)) {
       a.relationships[other] = clamp(
-        a.relationships[other] + (draft.tone === 'friction' ? -0.4 : draft.tone === 'makeup' || draft.tone === 'warm' ? 0.5 : 0.1),
+        a.relationships[other] + (turn.tone === 'friction' ? -0.15 : turn.tone === 'makeup' || turn.tone === 'warm' ? 0.2 : 0.04),
         -100, 100);
     }
   }
-  state.warmth = clamp(state.warmth + draft.warmthDelta);
-  state.tension = clamp(state.tension + draft.tensionDelta);
-  if (draft.newWord) state.lexicon.push({ ...draft.newWord, day: state.day });
+  state.warmth = clamp(state.warmth + turn.warmthDelta / 2);
+  state.tension = clamp(state.tension + turn.tensionDelta / 2);
+  if (turn.newWord) state.lexicon.push({ ...turn.newWord, day: state.day });
 
-  const lines: Utterance[] = draft.lines.map((l, i) => ({
-    id: `u-d${state.day}-b${beat}-${i}`,
-    beat,
-    speaker: l.speaker,
-    original: l.original,
-    translation: l.translation,
-    language: l.language,
-    thought: l.speaker === 'world' ? undefined : state.agents[l.speaker].thought,
-    room: l.speaker === 'world' ? 'living' : state.agents[l.speaker].room,
+  const lines: Utterance[] = [];
+  if (events.length) {
+    lines.push({
+      id: `u-d${state.day}-b${beat}-world`, beat, speaker: 'world',
+      original: `⚡ ${events.join('; ')}`, translation: `Event: ${events.join('; ')}`,
+      language: 'world', room: 'living', hour: state.hour,
+    });
+  }
+  lines.push({
+    id: `u-d${state.day}-b${beat}-0`, beat,
+    speaker: turn.line.speaker,
+    original: turn.line.original,
+    translation: turn.line.translation,
+    language: turn.line.language,
+    thought: state.agents[turn.line.speaker].thought,
+    room: state.agents[turn.line.speaker].room,
     hour: state.hour,
-  }));
+  });
   state.today.push(...lines);
 
-  // Episodic memory: salient beats are remembered, ordinary ones fade.
-  if (events.length || draft.tone === 'friction' || draft.tone === 'makeup' || beat % 10 === 0) {
+  // Episodic memory: salient turns are remembered, ordinary ones fade.
+  if (events.length || turn.tone === 'friction' || turn.tone === 'makeup' || beat % 30 === 0) {
     for (const id of AGENT_IDS) {
       state.memories.push({
         id: `mem-${id}-b${beat}`, agent: id, day: state.day,
-        text: `Day ${state.day} ${draft.topic}: ${lines.find((l) => l.speaker === id)?.original ?? draft.thoughts[id] ?? ''}`.slice(0, 240),
-        importance: events.length ? 0.85 : draft.tone === 'friction' ? 0.7 : 0.5,
-        valence: draft.tone === 'friction' ? -0.4 : 0.5,
+        text: `Day ${state.day} ${turn.topic}: ${turn.line.speaker === id ? turn.line.original : turn.thoughts[id] ?? ''}`.slice(0, 240),
+        importance: events.length ? 0.85 : turn.tone === 'friction' ? 0.7 : 0.5,
+        valence: turn.tone === 'friction' ? -0.4 : 0.5,
         createdAt: state.day * 24 + state.hour,
       });
     }
   }
   pruneState(state);
-  return { lines, topic: draft.topic, source };
+  return { lines, topic: turn.topic, source };
 }

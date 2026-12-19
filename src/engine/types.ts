@@ -40,6 +40,8 @@ export interface Economy {
 export interface FamilyState {
   day: number; hour: number; minute?: number; weather: string; warmth: number; tension: number;
   beatCount?: number; lastBeatAt?: string | null; lastBeatSource?: string | null; lastTopic?: string | null;
+  /** Sanitized reason the LLM path last failed (null when it last worked). */
+  lastLlmError?: string | null;
   agents: Record<AgentId, AgentState>;
   goals: Goal[]; economy: Economy;
   memories: MemoryItem[]; lessons: Lesson[]; lexicon: LexiconEntry[];
