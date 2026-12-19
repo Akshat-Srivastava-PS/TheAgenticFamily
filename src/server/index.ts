@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ensureStateShape } from '../engine/beat.js';
 import { getProvider } from '../engine/llm.js';
+import { nextBeatDelayMs } from '../engine/playback.js';
 import { advanceDay, advanceHour, runBeat } from '../engine/simulation.js';
 import { FamilyDb } from './db.js';
 
@@ -17,40 +18,69 @@ let state = ensureStateShape(db.load());
 const persist = () => db.save(state);
 
 // --- The living loop -------------------------------------------------------
-// Every BEAT_SECONDS the family generates a brand-new scene beat: they move
-// between rooms, talk, argue, make up, and react to queued god-mode events.
-// The household clock advances SIM_MINUTES_PER_BEAT simulated minutes per
-// beat (slightly accelerated for watchability); aging is by real elapsed
-// time, so Mike still grows exactly one day per real day. When the LLM
-// quota runs out the engine falls back to varied deterministic beats —
-// the house never freezes. Pause (state.paused) stops the loop.
-const beatSeconds = Math.min(3600, Math.max(5, Number(process.env.BEAT_SECONDS ?? 60) || 60));
-const simMinutesPerBeat = Math.min(60, Math.max(1, Number(process.env.SIM_MINUTES_PER_BEAT ?? 3) || 3));
+// Continuous turn-taking, no dead air: each beat is ONE freshly generated
+// line from the next speaker, reacting to the actual previous line, with
+// the other two agents' listening thoughts attached. The next turn is
+// PREFETCHED — generation starts while the current line is still playing,
+// timed by its estimated playback duration — so when an agent finishes
+// speaking, the next agent's fresh line is already there and they answer
+// back-to-back with only a natural pause. BEAT_SECONDS is now the cap /
+// idle ceiling (default 40s), not a fixed clock. The household clock
+// advances SIM_MINUTES_PER_BEAT simulated minutes per real minute; aging
+// is by real elapsed time, so Mike grows exactly one day per real day.
+// LLM quota out -> varied mock turns at the same cadence; never freezes,
+// never repeats. Pause (state.paused) stops the loop.
+const beatCapSeconds = Math.min(3600, Math.max(5, Number(process.env.BEAT_SECONDS ?? 40) || 40));
+const simMinutesPerRealMinute = Math.min(60, Math.max(0.1, Number(process.env.SIM_MINUTES_PER_BEAT ?? 3) || 3));
 let beating = false;
+let lastBeatWall = Date.now();
+let nextBeatAt = Date.now() + 3_000;
+let lastDelayMs = 3_000;
+let lastGenerationMs = 4_000; // measured; drives prefetch lead
+let timer: ReturnType<typeof setTimeout> | null = null;
+
+function schedule(delayMs: number): void {
+  lastDelayMs = delayMs;
+  nextBeatAt = Date.now() + delayMs;
+  if (timer) clearTimeout(timer);
+  timer = setTimeout(() => void livingBeat(), delayMs);
+  timer.unref?.();
+}
 
 async function livingBeat(): Promise<void> {
-  if (state.paused || beating) return;
+  if (beating) { schedule(2_000); return; }
+  if (state.paused) { schedule(5_000); return; } // poll for resume
   beating = true;
+  const startedAt = Date.now();
   try {
+    const elapsedSeconds = Math.max(1, (startedAt - lastBeatWall) / 1000);
     const lines = await runBeat(state, {
-      simMinutes: simMinutesPerBeat,
-      ageDays: beatSeconds / 86400,
+      simMinutes: Math.max(0.2, simMinutesPerRealMinute * elapsedSeconds / 60),
+      ageDays: elapsedSeconds / 86400,
     });
+    lastBeatWall = startedAt;
+    lastGenerationMs = Date.now() - startedAt;
     persist();
     app.log.info(
-      { beat: state.beatCount, topic: state.lastTopic, source: state.lastBeatSource, lines: lines.length },
-      'living beat',
+      { beat: state.beatCount, topic: state.lastTopic, source: state.lastBeatSource,
+        speaker: lines[lines.length - 1]?.speaker, lastLlmError: state.lastLlmError ?? null },
+      'living turn',
     );
+    // Prefetch the next turn so it lands as this line finishes playing.
+    schedule(nextBeatDelayMs(lines, {
+      maxBeatSeconds: beatCapSeconds,
+      generationLeadMs: Math.min(8_000, Math.max(1_000, lastGenerationMs)),
+    }));
   } catch (err) {
-    app.log.error(err, 'living beat failed; will retry next interval');
+    app.log.error(err, 'living turn failed; retrying shortly');
+    schedule(5_000);
   } finally {
     beating = false;
   }
 }
 
-// First beat soon after boot so a fresh deploy is visibly alive, then steady.
-setTimeout(() => void livingBeat(), 8_000).unref?.();
-setInterval(() => void livingBeat(), beatSeconds * 1000).unref?.();
+// First turn soon after boot so a fresh deploy is visibly alive.
+schedule(3_000);
 
 app.get('/health', async () => ({
   ok: true,
@@ -63,7 +93,12 @@ app.get('/health', async () => ({
   lastBeatSource: state.lastBeatSource ?? null,
   lastTopic: state.lastTopic ?? null,
   paused: state.paused,
-  beatSeconds,
+  beatSeconds: beatCapSeconds,
+  beatCapSeconds,
+  lastDelayMs,
+  lastGenerationMs,
+  nextBeatInSeconds: Math.max(0, Math.round((nextBeatAt - Date.now()) / 1000)),
+  lastLlmError: state.lastLlmError ?? getProvider().lastError ?? null,
 }));
 app.get('/api/home', async () => state);
 app.get('/api/dictionary', async () => state.lexicon);
@@ -110,5 +145,5 @@ const port = Number(process.env.PORT ?? 8787);
 await app.listen({ port, host: process.env.HOST ?? '0.0.0.0' });
 console.log(
   `The Agentic Family — day ${state.day}, provider ${getProvider().name}, ` +
-  `living beat every ${beatSeconds}s, http://localhost:${port}`,
+  `continuous turn-taking (cap ${beatCapSeconds}s), http://localhost:${port}`,
 );
