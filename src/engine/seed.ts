@@ -3,7 +3,7 @@ import type { FamilyState } from './types.js';
 /** Day 1 canon: "The Day Loket Went Up". */
 export function seedState(): FamilyState {
   return {
-    day: 1, hour: 19, weather: 'clear evening', warmth: 86, tension: 26, paused: false,
+    day: 1, hour: 19, minute: 0, beatCount: 0, lastBeatAt: null, lastBeatSource: null, lastTopic: null, weather: 'clear evening', warmth: 86, tension: 26, paused: false,
     whisper: null, queuedEvents: [],
     agents: {
       viv: {

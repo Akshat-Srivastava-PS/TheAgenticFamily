@@ -1,5 +1,6 @@
+import { ensureStateShape, generateBeat, pruneState, recentUtterances } from './beat.js';
 import { economyTick, formatINR, houseGoalProgress } from './economy.js';
-import { getProvider } from './llm.js';
+import { getProvider, type LlmProvider } from './llm.js';
 import { decayLessons, pruneMemories, reinforceLesson, retrieveMemories } from './memory.js';
 import type { AgentId, FamilyState, Room, Utterance } from './types.js';
 
@@ -82,7 +83,7 @@ export async function dialogue(state: FamilyState, r: () => number): Promise<Utt
       .map((a) => `${a.name} (${a.role}, mood ${a.mood}, thought: ${a.thought})`).join('\n');
     const reply = await provider.complete(
       'You simulate a family of AI agents. Reply ONLY with a JSON array of 3-5 objects: {speaker:"viv"|"bob"|"mike",original,translation,language,thought}. They may speak Hindi, English, a mix, or invented words; translation is always English. Include real friction and affection.',
-      `Day ${state.day}, hour ${state.hour}, weather ${state.weather}, warmth ${state.warmth}, tension ${state.tension}.\n${context}\nQueued event: ${state.queuedEvents[0] ?? 'none'}. Whisper: ${state.whisper ?? 'none'}.`,
+      `Day ${state.day}, hour ${state.hour}, weather ${state.weather}, warmth ${state.warmth}, tension ${state.tension}.\n${context}\nQueued event: ${state.queuedEvents[0] ?? 'none'}. Whisper: ${state.whisper ?? 'none'}.\nNever repeat these recent lines:\n${recentUtterances(state, 12).map((u) => `- ${u.speaker}: ${u.original}`).join('\n')}`,
     );
     if (reply) {
       try {
@@ -142,20 +143,67 @@ export function reflect(state: FamilyState, r: () => number): void {
   state.memories = pruneMemories(state.memories, state.day * 24);
 }
 
-/** Advance one simulated hour. */
-export async function advanceHour(state: FamilyState): Promise<Utterance[]> {
+export interface BeatOptions {
+  /** Simulated minutes this beat advances the household clock. */
+  simMinutes?: number;
+  /** Real days of aging this beat represents (Mike ages 1:1 with real time). */
+  ageDays?: number;
+  provider?: LlmProvider;
+  now?: number;
+}
+
+/**
+ * One living beat: generate a new scene (LLM or varied mock), advance the
+ * household clock a few simulated minutes, age everyone by the real time
+ * the beat represents, and roll the day over (reflection + economy) at
+ * midnight. The clock runs slightly accelerated for watchability
+ * (default 3 sim-minutes per real minute, so a household day is ~8 real
+ * hours) while aging stays exactly 1 day of life per real day.
+ */
+export async function runBeat(state: FamilyState, opts: BeatOptions = {}): Promise<Utterance[]> {
+  ensureStateShape(state);
   if (state.paused) return [];
-  const r = rng(state.day * 1000 + state.hour * 37 + 11);
-  agentTick(state, r);
-  const lines = state.hour >= 6 && state.hour < 22 ? await dialogue(state, r) : [];
-  state.today.push(...lines);
-  state.hour = (state.hour + 1) % 24;
-  if (state.hour === 0) await advanceDay(state);
+  const simMinutes = opts.simMinutes ?? 3;
+  const ageDays = opts.ageDays ?? 60 / 86400;
+  const { lines } = await generateBeat(state, { provider: opts.provider, now: opts.now });
+  const total = state.hour * 60 + (state.minute ?? 0) + simMinutes;
+  if (total >= 24 * 60) {
+    const overflow = total - 24 * 60;
+    await advanceDay(state, {
+      hourAfter: Math.floor(overflow / 60),
+      minuteAfter: overflow % 60,
+      ageDays,
+    });
+  } else {
+    state.hour = Math.floor(total / 60);
+    state.minute = total % 60;
+    ageEveryone(state, ageDays);
+  }
   return lines;
 }
 
-/** Advance one simulated day = one day of Mike's life (real-time aging). */
-export async function advanceDay(state: FamilyState): Promise<void> {
+function ageEveryone(state: FamilyState, ageDays: number): void {
+  for (const a of Object.values(state.agents)) {
+    a.ageYears = Math.round((a.ageYears + ageDays / 365) * 1e8) / 1e8;
+  }
+}
+
+/** Advance one simulated hour (manual control; one generative beat). */
+export async function advanceHour(state: FamilyState): Promise<Utterance[]> {
+  if (state.paused) return [];
+  return runBeat(state, { simMinutes: 60, ageDays: 1 / 24 });
+}
+
+/**
+ * Advance one simulated day = one day of Mike's life (real-time aging).
+ * The living loop passes a fractional ageDays (real elapsed time) and the
+ * clock position to continue from; manual +1 day uses the defaults.
+ */
+export async function advanceDay(
+  state: FamilyState,
+  opts: { hourAfter?: number; minuteAfter?: number; ageDays?: number } = {},
+): Promise<void> {
+  ensureStateShape(state);
   const r = rng(state.day * 7919 + 13);
   const event = state.queuedEvents.shift();
   economyTick(state.economy, state.day, r);
@@ -166,20 +214,19 @@ export async function advanceDay(state: FamilyState): Promise<void> {
   const titles = ['The Day of Small Victories', 'Chai, Calls and Compromises', 'The Blue Cup Summit',
     'Rain on the Garden', 'Dabba-Nagar Shrinks', 'A Story Before Sleep', 'Market Day Diplomacy'];
   const title = event ? `The Day of: ${event}` : pick(r, titles);
-  const utterances = state.today.length ? state.today : await dialogue(state, r);
+  const utterances = state.today.length ? state.today.slice(-160) : await dialogue(state, r);
   state.days.push({
     day: state.day, title, warmth: Math.round(state.warmth), tension: Math.round(state.tension),
     summary: `${event ? `God-mode event: ${event}. ` : ''}Weather ${state.weather}. Balance ${formatINR(state.economy.balance)}, house fund ${houseGoalProgress(state.economy)}%. Warmth ${Math.round(state.warmth)}, tension ${Math.round(state.tension)}.`,
     utterances,
   });
   reflect(state, r);
-  // Mike ages in real time: one simulated day = one day of life.
-  state.agents.mike.ageYears = Math.round((state.agents.mike.ageYears + 1 / 365) * 10000) / 10000;
-  state.agents.viv.ageYears = Math.round((state.agents.viv.ageYears + 1 / 365) * 10000) / 10000;
-  state.agents.bob.ageYears = Math.round((state.agents.bob.ageYears + 1 / 365) * 10000) / 10000;
+  ageEveryone(state, opts.ageDays ?? 1);
   for (const g of state.goals) g.progress = clamp(g.progress + r() * 0.4, 0, 100);
   state.goals.find((g) => g.id === 'g3')!.progress = houseGoalProgress(state.economy);
   state.today = [];
   state.day += 1;
-  state.hour = 7;
+  state.hour = opts.hourAfter ?? 7;
+  state.minute = opts.minuteAfter ?? 0;
+  pruneState(state);
 }

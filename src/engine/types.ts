@@ -24,6 +24,7 @@ export interface Lesson { id: string; agent: AgentId; day: number; text: string;
 export interface LexiconEntry { word: string; meaning: string; coinedBy: string; day: number }
 export interface LedgerEntry { id: string; day: number; label: string; amount: number; category: string }
 export interface Utterance {
+  id?: string; beat?: number;
   speaker: AgentId | 'world'; original: string; translation: string;
   language: string; thought?: string; room: Room; hour: number;
 }
@@ -37,7 +38,8 @@ export interface Economy {
 }
 
 export interface FamilyState {
-  day: number; hour: number; weather: string; warmth: number; tension: number;
+  day: number; hour: number; minute?: number; weather: string; warmth: number; tension: number;
+  beatCount?: number; lastBeatAt?: string | null; lastBeatSource?: string | null; lastTopic?: string | null;
   agents: Record<AgentId, AgentState>;
   goals: Goal[]; economy: Economy;
   memories: MemoryItem[]; lessons: Lesson[]; lexicon: LexiconEntry[];

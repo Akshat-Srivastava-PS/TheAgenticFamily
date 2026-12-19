@@ -26,9 +26,10 @@ function openAiCompatible(): LlmProvider | null {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
         body: JSON.stringify({
-          model, temperature: 0.9,
+          model, temperature: 0.95, max_tokens: 500,
           messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
         }),
+        signal: AbortSignal.timeout(25_000),
       });
       if (!res.ok) return null;
       const json = (await res.json()) as { choices?: { message?: { content?: string } }[] };
@@ -41,7 +42,11 @@ function cloudflareWorkersAi(): LlmProvider | null {
   const account = process.env.CLOUDFLARE_ACCOUNT_ID;
   const token = process.env.CLOUDFLARE_API_TOKEN;
   if (!account || !token) return null;
-  const model = process.env.CLOUDFLARE_MODEL ?? '@cf/openai/gpt-oss-120b';
+  // Per-minute living beats need a small, cheap model: the free tier is
+  // 10,000 neurons/day, and gpt-oss-120b costs several times more per beat
+  // than llama-3.1-8b-instruct-fp8-fast (~4,119 in / 34,868 out neurons per
+  // 1M tokens). Override with CLOUDFLARE_MODEL for a bigger brain.
+  const model = process.env.CLOUDFLARE_MODEL ?? '@cf/meta/llama-3.1-8b-instruct-fp8-fast';
   return {
     name: `cloudflare-workers-ai:${model}`,
     async complete(system, user) {
@@ -52,7 +57,10 @@ function cloudflareWorkersAi(): LlmProvider | null {
           headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
           body: JSON.stringify({
             messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
+            max_tokens: 500,
+            temperature: 0.95,
           }),
+          signal: AbortSignal.timeout(25_000),
         },
       );
       if (!res.ok) return null;
