@@ -94,6 +94,31 @@ export interface LlmStats {
   mockFallbacks: number;
 }
 
+/**
+ * Daily LLM spend guard (see budget.ts). Persisted with the world so a
+ * restart cannot reset the counter and re-burn the shared free pool.
+ */
+export interface LlmBudgetState {
+  /** UTC day the counter belongs to (YYYY-MM-DD); pool resets 00:00 UTC. */
+  utcDay: string;
+  /** LLM calls attempted today (retries included — they burn neurons). */
+  llmCallsUsed: number;
+  /** ISO time until which the quota circuit breaker blocks LLM calls. */
+  circuitOpenUntil: string | null;
+  lastQuotaError: string | null;
+}
+
+/**
+ * Real-time aging anchor: ages at a known wall-clock instant. Mike ages
+ * exactly one day per real day even across server restarts/downtime —
+ * age is derived from this anchor, never from beat counts.
+ */
+export interface LifeAnchor {
+  anchorMs: number;
+  ages: Record<AgentId, number>;
+  day: number;
+}
+
 export interface Economy {
   balance: number; savingsGoal: number; savedForHouse: number;
   monthly: { vivSalary: number; bobSalary: number; rent: number; bills: number; groceries: number; schoolFees: number };
@@ -119,5 +144,9 @@ export interface FamilyState {
   conversation?: ConversationState;
   /** LLM acceptance/rejection counters (health visibility). */
   llmStats?: LlmStats;
+  /** Daily LLM call budget + quota circuit breaker (budget.ts). */
+  llmBudget?: LlmBudgetState;
+  /** Wall-clock aging anchor so Mike's age survives restarts. */
+  lifeAnchor?: LifeAnchor;
   today: Utterance[];
 }

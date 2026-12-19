@@ -1,4 +1,5 @@
 import { ensureStateShape, generateBeat, pruneState, recentUtterances } from './beat.js';
+import { budgetConfigFromEnv, isQuotaError, llmGate, recordLlmCall, tripCircuit } from './budget.js';
 import { economyTick, formatINR, houseGoalProgress } from './economy.js';
 import { activeEventsOf, constrainMoves, eventPromptBlock } from './events.js';
 import { getProvider, type LlmProvider } from './llm.js';
@@ -79,7 +80,10 @@ const LINES: Record<string, Line[]> = {
 /** Act: produce a short exchange. LLM when configured, templates otherwise. */
 export async function dialogue(state: FamilyState, r: () => number): Promise<Utterance[]> {
   const provider = getProvider();
-  if (provider.name !== 'mock') {
+  const nowMs = Date.now();
+  const dailyCallBudget = budgetConfigFromEnv().dailyCallBudget;
+  if (provider.name !== 'mock' && llmGate(state, nowMs, dailyCallBudget).allowed) {
+    recordLlmCall(state, nowMs);
     const context = Object.values(state.agents)
       .map((a) => `${a.name} (${a.role}, mood ${a.mood}, thought: ${a.thought})`).join('\n');
     const reply = await provider.complete(
@@ -98,6 +102,8 @@ export async function dialogue(state: FamilyState, r: () => number): Promise<Utt
           }));
         }
       } catch { /* fall through to templates */ }
+    } else if (isQuotaError(provider.lastError)) {
+      tripCircuit(state, nowMs, provider.lastError ?? null);
     }
   }
   const scene = state.hour < 10 ? 'morning' : state.tension > 45 && r() > 0.4 ? 'friction'
@@ -151,6 +157,7 @@ export interface BeatOptions {
   ageDays?: number;
   provider?: LlmProvider;
   now?: number;
+  dailyCallBudget?: number;
 }
 
 /**
@@ -166,7 +173,9 @@ export async function runBeat(state: FamilyState, opts: BeatOptions = {}): Promi
   if (state.paused) return [];
   const simMinutes = opts.simMinutes ?? 3;
   const ageDays = opts.ageDays ?? 60 / 86400;
-  const { lines } = await generateBeat(state, { provider: opts.provider, now: opts.now });
+  const { lines } = await generateBeat(state, {
+    provider: opts.provider, now: opts.now, dailyCallBudget: opts.dailyCallBudget,
+  });
   const total = state.hour * 60 + (state.minute ?? 0) + simMinutes;
   if (total >= 24 * 60) {
     const overflow = total - 24 * 60;

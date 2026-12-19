@@ -1,3 +1,6 @@
+import {
+  budgetConfigFromEnv, isQuotaError, llmGate, recordLlmCall, tripCircuit,
+} from './budget.js';
 import { formatINR, houseGoalProgress } from './economy.js';
 import {
   activateEvent, activeEventsOf, constrainMoves, eventPromptBlock,
@@ -649,80 +652,98 @@ export function parseTurnReply(
   ).turn;
 }
 
-async function llmTurn(
-  state: FamilyState, provider: LlmProvider, speaker: AgentId,
-  directive: TopicDirective,
-): Promise<ParsedTurn | null> {
-  const stats = state.llmStats!;
-  const recent = recentUtterances(state, 12);
-  const recentLines: RecentLine[] = recent.map((u) => ({ speaker: u.speaker, original: u.original }));
+/**
+ * Build the turn prompt. Trimmed for the free neuron pool: only the
+ * last 8 lines go in the prompt (the anti-repetition CHECK still uses
+ * 12), listener plans and one need are dropped, memories are capped.
+ * Exported so tests can measure prompt size (neurons/beat proxy).
+ */
+export function buildTurnPrompt(
+  state: FamilyState, speaker: AgentId, directive: TopicDirective,
+): { system: string; user: string } {
+  const recent = recentUtterances(state, 8);
   const last = recent[recent.length - 1];
   const listeners = AGENT_IDS.filter((id) => id !== speaker);
   const events = activeEventsOf(state);
   const who = AGENT_IDS.map((id) => {
     const a = state.agents[id];
     const mem = retrieveMemories(state.memories, id, state.day * 24 + state.hour, 1)
-      .map((m) => m.text).join(' ');
+      .map((m) => m.text.slice(0, 110)).join(' ');
     return `${a.name} (${a.role}, ${a.ageYears.toFixed(1)}y, ${a.room}, ${a.mood}, ` +
-      `energy ${Math.round(a.needs.energy)} hunger ${Math.round(a.needs.hunger)} ` +
-      `affection ${Math.round(a.needs.affection)} fun ${Math.round(a.needs.fun)}, ` +
-      `thought "${a.thought}", plan "${a.plan}"${mem ? `, remembers: ${mem}` : ''})`;
+      `energy ${Math.round(a.needs.energy)} hunger ${Math.round(a.needs.hunger)} fun ${Math.round(a.needs.fun)}, ` +
+      `thought "${a.thought}"${id === speaker ? `, plan "${a.plan}"` : ''}${mem ? `, remembers: ${mem}` : ''})`;
   }).join('\n');
   const system =
-    'You simulate a living home: Viv (mother, schoolteacher), Bob (father, work-from-home software engineer), ' +
+    'You simulate a living home: Viv (mother, schoolteacher), Bob (father, WFH software engineer), ' +
     'Mike (toddler son). Real friction, affection, humour, arguments that get repaired. ' +
-    'EVERYTHING IS PURE ENGLISH: the spoken line, thoughts, topic — no Hindi, no Hinglish, no other language. ' +
-    `It is now ${state.agents[speaker].name}'s turn to speak ONE line, freshly reacting to what was just said. ` +
-    'Reply ONLY with one compact JSON object, no markdown, no prose before or after: ' +
+    'PURE ENGLISH ONLY: line, thoughts, topic. ' +
+    `It is ${state.agents[speaker].name}'s turn to speak ONE line, reacting to what was just said. ` +
+    'Reply ONLY with one compact JSON object, no markdown: ' +
     `{"topic":string,"tone":"warm|playful|friction|makeup|calm|busy",` +
     `"speaker":"${speaker}","original":string,` +
     '"moves":{"viv":room,"bob":room,"mike":room},' +
     '"thoughts":{"viv":string,"bob":string,"mike":string},' +
     '"warmthDelta":number,"tensionDelta":number}. ' +
-    'Keep "original" under 18 words and each thought under 12 words so the JSON never truncates. ' +
-    'Rooms: kitchen, living, bedroom, kids, bathroom, garden, outside. Move people purposefully ' +
-    '(cooking->kitchen, story->kids, work->living/bedroom, play->garden/living, bath->bathroom, sleep->bedroom/kids). ' +
-    `thoughts: ${listeners.map((id) => state.agents[id].name).join(' and ')} are LISTENING — their thoughts must ` +
-    'reflect on what they just heard and what they might say next; the speaker\'s thought is their inner monologue. ' +
-    'Mike speaks simple toddler English and may coin playful English words. ' +
-    'NEVER repeat or paraphrase recent lines, and avoid the overused words listed — ' +
-    'the conversation must keep moving somewhere new.';
+    '"original" under 18 words, thoughts under 12 words. ' +
+    'Rooms: kitchen, living, bedroom, kids, bathroom, garden, outside — move purposefully ' +
+    '(cooking->kitchen, story->kids, work->living, play->garden, bath->bathroom, sleep->bedroom/kids). ' +
+    `${listeners.map((id) => state.agents[id].name).join(' and ')} are LISTENING: their thoughts reflect ` +
+    'on what they heard and might say next; speaker thought is inner monologue. ' +
+    'Mike: simple toddler English, may coin playful words. ' +
+    'NEVER repeat or paraphrase recent lines; avoid the overused words; keep moving somewhere new.';
   const arcInstruction = events.length
-    ? `God-mode event is dominant: stay anchored to it, but take a NEW angle this turn ` +
-      `(intent: ${directive.intent}); do not rehash the same detail.\n`
+    ? `God-mode event is dominant: stay anchored, NEW angle this turn (intent: ${directive.intent}).\n`
     : directive.pivot
-      ? `TOPIC PIVOT REQUIRED: "${directive.currentTopic}" has run ${directive.turnsOnTopic} turns ` +
-        `(lifespan ${directive.lifespan}). Close it in half a sentence if needed and move to a NEW topic, ` +
-        `ideally: ${directive.suggestedTopic}. Set "topic" to the new subject. Intent: ${directive.intent}.\n`
-      : `Current topic "${directive.currentTopic ?? 'open'}" (turn ${directive.turnsOnTopic + 1} of ~${directive.lifespan}); ` +
-        `deepen it or let it evolve naturally. Intent this turn: ${directive.intent}.\n`;
+      ? `TOPIC PIVOT REQUIRED: "${directive.currentTopic}" ran ${directive.turnsOnTopic} turns. ` +
+        `Move to a NEW topic, ideally: ${directive.suggestedTopic}. Set "topic" to it. Intent: ${directive.intent}.\n`
+      : `Topic "${directive.currentTopic ?? 'open'}" (turn ${directive.turnsOnTopic + 1}/~${directive.lifespan}); ` +
+        `deepen or evolve. Intent: ${directive.intent}.\n`;
   const user =
     `Day ${state.day} ${String(state.hour).padStart(2, '0')}:${String(state.minute ?? 0).padStart(2, '0')}, ` +
     `${state.weather}, warmth ${Math.round(state.warmth)}, tension ${Math.round(state.tension)}, ` +
     `balance ${formatINR(state.economy.balance)}, house fund ${houseGoalProgress(state.economy)}%.\n${who}\n` +
     `Goals: ${state.goals.map((g) => `${g.title} ${Math.round(g.progress)}%`).join('; ')}.\n` +
     `World: ${state.world.map((p) => `${p.name} (${p.relation})`).join(', ')}. ` +
-    `Mike's words: ${state.lexicon.slice(-6).map((l) => `${l.word}=${l.meaning}`).join('; ')}.\n` +
+    `Mike's words: ${state.lexicon.slice(-4).map((l) => `${l.word}=${l.meaning}`).join('; ')}.\n` +
     eventPromptBlock(state) +
     arcInstruction +
     (directive.avoidWords.length
-      ? `Overused words — do NOT use these: ${directive.avoidWords.join(', ')}.\n` : '') +
+      ? `Do NOT use: ${directive.avoidWords.join(', ')}.\n` : '') +
     (directive.avoidPhrases.length
-      ? `Overused phrases — do NOT use these: ${directive.avoidPhrases.join(' | ')}.\n` : '') +
-    `Conversation so far:\n${recent.map((u) => `- ${u.speaker}: ${u.original}`).join('\n') || '- (silence)'}\n` +
-    (last ? `Just said by ${last.speaker}: "${last.original}" — ${state.agents[speaker].name} responds to THAT, in fresh words.\n` : '');
+      ? `Do NOT use phrases: ${directive.avoidPhrases.join(' | ')}.\n` : '') +
+    `Conversation:\n${recent.map((u) => `- ${u.speaker}: ${u.original}`).join('\n') || '- (silence)'}\n` +
+    (last ? `Just said by ${last.speaker}: "${last.original}" — ${state.agents[speaker].name} responds to THAT, fresh words.\n` : '');
+  return { system, user };
+}
+
+async function llmTurn(
+  state: FamilyState, provider: LlmProvider, speaker: AgentId,
+  directive: TopicDirective,
+  opts: { nowMs: number; dailyCallBudget: number },
+): Promise<ParsedTurn | null> {
+  const stats = state.llmStats!;
+  const recent = recentUtterances(state, 12);
+  const recentLines: RecentLine[] = recent.map((u) => ({ speaker: u.speaker, original: u.original }));
+  const events = activeEventsOf(state);
+  const { system, user } = buildTurnPrompt(state, speaker, directive);
 
   // One retry with explicit rejection feedback before mock fallback:
   // parse/truncation, repeat, semantic circling, non-English, ignored
   // god-mode event, and refused topic pivot are all recoverable.
   let feedback = '';
   for (let attempt = 0; attempt < 2; attempt++) {
+    // Budget gate per attempt: the retry burns neurons too, and a
+    // tripped circuit breaker must stop even a mid-turn retry.
+    if (!llmGate(state, opts.nowMs, opts.dailyCallBudget).allowed) return null;
+    recordLlmCall(state, opts.nowMs);
     stats.attempts++;
     if (attempt > 0) stats.retries++;
     let reply: string | null = null;
     try {
       reply = await provider.complete(system, user + feedback, {
-        maxTokens: 512,
+        // Output is ~120 tokens; 320 keeps truncation headroom while
+        // capping worst-case neuron spend per call.
+        maxTokens: 320,
         temperature: attempt === 0 ? 0.95 : 1.05,
       });
     } catch (err) {
@@ -730,6 +751,11 @@ async function llmTurn(
     }
     if (!reply) {
       // Provider/quota failure: retrying burns quota, go straight to mock.
+      // Quota wall (429): trip the circuit breaker until 00:00 UTC so
+      // no further call is attempted against the dead pool today.
+      if (isQuotaError(provider.lastError)) {
+        tripCircuit(state, opts.nowMs, provider.lastError ?? null);
+      }
       stats.providerFailures++;
       return null;
     }
@@ -855,7 +881,7 @@ export interface BeatResult { lines: Utterance[]; topic: string; source: string 
 
 export async function generateBeat(
   state: FamilyState,
-  opts: { provider?: LlmProvider; now?: number } = {},
+  opts: { provider?: LlmProvider; now?: number; dailyCallBudget?: number } = {},
 ): Promise<BeatResult> {
   ensureStateShape(state);
   const events = activeEventsOf(state);
@@ -869,19 +895,28 @@ export async function generateBeat(
 
   let turn: ParsedTurn | null = null;
   let source = 'mock';
+  const nowMs = opts.now ?? Date.now();
+  const dailyCallBudget = opts.dailyCallBudget ?? budgetConfigFromEnv().dailyCallBudget;
   if (provider.name !== 'mock') {
-    turn = await llmTurn(state, provider, speaker, directive);
-    if (turn) {
-      source = provider.name;
-      state.lastLlmError = provider.lastError ?? null;
+    const gate = llmGate(state, nowMs, dailyCallBudget);
+    if (!gate.allowed) {
+      // Daily cap reached or quota circuit open: mock, zero spend.
+      source = gate.reason === 'circuit-open' ? 'mock-circuit' : 'mock-budget';
     } else {
-      state.lastLlmError = provider.lastError ?? 'LLM turn failed without a reason';
-      state.llmStats!.mockFallbacks++;
+      turn = await llmTurn(state, provider, speaker, directive, { nowMs, dailyCallBudget });
+      if (turn) {
+        source = provider.name;
+        state.lastLlmError = provider.lastError ?? null;
+      } else {
+        state.lastLlmError = provider.lastError ?? 'LLM turn failed without a reason';
+        state.llmStats!.mockFallbacks++;
+      }
     }
   }
   if (!turn) {
     turn = mockTurn(state, speaker, directive);
-    source = provider.name === 'mock' ? 'mock' : 'mock-fallback';
+    if (provider.name === 'mock') source = 'mock';
+    else if (source === 'mock') source = 'mock-fallback';
   }
   // Topic arc bookkeeping: pivots reset the lifespan clock.
   recordTopic(state, turn.topic);
