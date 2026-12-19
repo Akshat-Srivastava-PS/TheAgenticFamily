@@ -3,7 +3,7 @@ import { LineQueue, lineKey } from './queue.js';
 import type { AgentId, FamilyState, Utterance } from '../engine/types.js';
 import { Dollhouse } from './scene.js';
 import {
-  getVoicesStream, onVoiceStatus, prefetchVoices, speak, toggleVoices,
+  cancelPendingSpeak, getVoicesStream, onVoiceStatus, prefetchVoices, speak, toggleVoices,
   voicesEnabled, voicesWereOn, type VoiceStatus,
 } from './voices.js';
 import './styles.css';
@@ -188,9 +188,18 @@ function playbackTick(now: number): void {
   // (or text-only estimate elapsed) + natural pause. A loading line
   // whose audio never arrives falls back to text after the cap.
   if (audioState === 'loading' && now > audioLoadingCap && currentLine) {
+    cancelPendingSpeak(); // late audio must never start after we move on
     audioState = 'none';
     revealLineText(currentLine);
     lineUntil = now + linePlaybackSeconds(currentLine) * 1000;
+  }
+  // Watchdog: a context suspended mid-line (focus switch, call) can
+  // leave 'playing' forever, then dump the line late on resume.
+  // Force-complete well past the audio's real duration.
+  if (audioState === 'playing' && now > lineUntil + 6_000) {
+    cancelPendingSpeak();
+    audioState = 'ended';
+    pauseUntil = now + NATURAL_PAUSE_MS;
   }
   const unitComplete = audioState === 'ended' || audioState === 'none';
   if (unitComplete && now >= lineUntil && now >= gapUntil && now >= pauseUntil) {
@@ -392,6 +401,9 @@ $('record').onclick = async () => {
   $('record').textContent = '■ Stop & download';
 };
 
+const buildEl = document.getElementById('build-stamp');
+if (buildEl) buildEl.textContent = `build ${__BUILD_ID__}`;
+console.info('[agentic-family] build', __BUILD_ID__);
 void refresh();
 // Poll for prefetched turns; only new lines queue, played once each.
 setInterval(() => void refresh(), 5_000);

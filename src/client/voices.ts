@@ -169,6 +169,12 @@ export function getVoicesStream(): MediaStream | null {
   return captureDest?.stream ?? null;
 }
 
+/** Invalidate a still-fetching speak() so its audio never starts late
+ *  (e.g. after the caller gave up waiting and moved on). */
+export function cancelPendingSpeak(): void {
+  speakGeneration++;
+}
+
 export function stopSpeaking(): void {
   speakGeneration++;
   try { currentSource?.stop(); } catch { /* already stopped */ }
@@ -253,6 +259,7 @@ export function prefetchVoices(
 function speakFallback(
   speaker: AgentId, text: string, mikeAge: number, mood: string,
   hooks: SpeakHooks = {},
+  generation = speakGeneration,
 ): number {
   if (!('speechSynthesis' in window)) return 0;
   const plan = voicePlan(speaker, text, mikeAge, mood);
@@ -269,14 +276,24 @@ function speakFallback(
     voices.find((v) => v.lang.startsWith('en')) ??
     null;
   const seconds = Math.max(1.5, plan.spokenText.split(/\s+/).length / 2.2);
-  utter.onstart = () => hooks.onStart?.(seconds);
-  utter.onend = () => hooks.onEnd?.();
-  utter.onerror = () => hooks.onEnd?.();
+  let started = false;
+  let ended = false;
+  const fireStart = () => { if (!started) { started = true; hooks.onStart?.(seconds); } };
+  const fireEnd = () => { if (!ended) { ended = true; hooks.onEnd?.(); } };
+  utter.onstart = fireStart;
+  utter.onend = fireEnd;
+  utter.onerror = fireEnd;
   speechSynthesis.cancel();
   speechSynthesis.resume();
-  speechSynthesis.speak(utter);
+  // Chrome/macOS: speak() in the same tick as cancel() can queue the
+  // utterance behind the cancelled one or drop/replay it. Yield a
+  // tick and re-check generation so a superseded line never speaks.
+  setTimeout(() => {
+    if (!enabled || generation !== speakGeneration) { fireEnd(); return; }
+    speechSynthesis.speak(utter);
+  }, 60);
   // Some Android builds never fire onstart; don't leave bubble hidden.
-  setTimeout(() => hooks.onStart?.(seconds), 600);
+  setTimeout(fireStart, 700);
   return seconds;
 }
 
@@ -309,7 +326,7 @@ export async function speak(
 
   const fetched = await fetchLineAudio(speaker, text, mikeAge, mood);
   if (!enabled || generation !== speakGeneration) return 0;
-  if (!fetched) return speakFallback(speaker, text, mikeAge, mood, hooks);
+  if (!fetched) return speakFallback(speaker, text, mikeAge, mood, hooks, generation);
 
   // Re-resume right before starting: contexts get interrupted by
   // calls/locks/tab switches between turns.
@@ -317,7 +334,7 @@ export async function speak(
   if (!enabled || generation !== speakGeneration) return 0;
   if (!running) {
     // WebAudio blocked: try the device voice rather than silence.
-    return speakFallback(speaker, text, mikeAge, mood, hooks);
+    return speakFallback(speaker, text, mikeAge, mood, hooks, generation);
   }
   const audioCtx = ensureContext();
   const source = audioCtx.createBufferSource();
