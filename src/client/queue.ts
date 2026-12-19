@@ -25,13 +25,23 @@ export interface PlayedStore {
   save(keys: string[]): void;
 }
 
-const STORE_KEY = 'agentic-family-played-lines';
+// Versioned by build id: every deploy flushes the played-set, so a
+// stale guard from an old build can never swallow/replay lines.
+const BUILD_EPOCH = typeof __BUILD_ID__ !== 'undefined' ? __BUILD_ID__ : 'dev';
+const STORE_KEY = `agentic-family-played-lines:${BUILD_EPOCH}`;
 const STORE_MAX = 300;
 
 export function sessionPlayedStore(): PlayedStore {
   return {
     load() {
       try {
+        // Flush played-sets from older builds (and the legacy key).
+        for (let i = sessionStorage.length - 1; i >= 0; i--) {
+          const k = sessionStorage.key(i);
+          if (k && k.startsWith('agentic-family-played-lines') && k !== STORE_KEY) {
+            sessionStorage.removeItem(k);
+          }
+        }
         const raw = sessionStorage.getItem(STORE_KEY);
         const parsed = raw ? JSON.parse(raw) : [];
         return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];

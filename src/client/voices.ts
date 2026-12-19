@@ -1,4 +1,4 @@
-import { voicePlan } from '../engine/tts-text.js';
+import { lineFingerprint, voicePlan } from '../engine/tts-text.js';
 import type { AgentId } from '../engine/types.js';
 
 /**
@@ -186,11 +186,18 @@ interface FetchedAudio {
   buffer: AudioBuffer;
   playbackRate: number;
   provider: string;
+  /** Fingerprint of the line this audio was synthesized for. */
+  fingerprint: string;
 }
 const audioCache = new Map<string, Promise<FetchedAudio | null>>();
 const CACHE_MAX = 60;
-const keyOf = (speaker: AgentId, text: string, mikeAge: number) =>
-  `${speaker}|${text}|${Math.round(mikeAge * 2) / 2}`;
+/** Cache key includes the full text fingerprint — never utterance id,
+ *  so server restarts reusing beat ids cannot return stale audio. */
+const CACHE_EPOCH = typeof __BUILD_ID__ !== 'undefined' ? __BUILD_ID__ : 'dev';
+export const audioCacheKey = (speaker: AgentId, text: string, mikeAge: number, mood = '') =>
+  `${CACHE_EPOCH}:${lineFingerprint(speaker, text, mikeAge, mood)}`;
+/** Flush all prefetched audio (e.g. on build change / voice toggle). */
+export function flushAudioCache(): void { audioCache.clear(); }
 
 function decode(bytes: ArrayBuffer): Promise<AudioBuffer> {
   const audioCtx = ensureContext();
@@ -209,26 +216,43 @@ export function fetchLineAudio(
   mikeAge = 2,
   mood = '',
 ): Promise<FetchedAudio | null> {
-  const key = keyOf(speaker, text, mikeAge);
+  const key = audioCacheKey(speaker, text, mikeAge, mood);
   const existing = audioCache.get(key);
   if (existing) return existing;
   const work = (async (): Promise<FetchedAudio | null> => {
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 9000);
-      const res = await fetch('/api/tts', {
+      // cache:'no-store' is load-bearing: /api/tts is same-URL for
+      // every line (text rides in the POST body), so any HTTP cache
+      // keyed by URL would replay the first line's audio under new
+      // captions. The server also sends no-store + x-tts-line-hash;
+      // verify the fingerprint and retry once cache-busted on mismatch.
+      let res = await fetch('/api/tts', {
         method: 'POST',
+        cache: 'no-store',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ speaker, text, mikeAge, mood }),
         signal: controller.signal,
       }).finally(() => clearTimeout(timer));
+      if (res.ok && res.headers.get('x-tts-line-hash')
+          && res.headers.get('x-tts-line-hash') !== key.split(':').pop()) {
+        res = await fetch(`/api/tts?h=${key}&r=${Date.now()}`, {
+          method: 'POST',
+          cache: 'no-store',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ speaker, text, mikeAge, mood }),
+        });
+        if (res.ok && res.headers.get('x-tts-line-hash')
+            && res.headers.get('x-tts-line-hash') !== key.split(':').pop()) return null;
+      }
       if (!res.ok) return null;
       const playbackRate = Number(res.headers.get('x-tts-playback-rate') ?? 1) || 1;
       const provider = res.headers.get('x-tts-provider') ?? 'server';
       const bytes = await res.arrayBuffer();
       if (bytes.byteLength < 500) return null;
       const buffer = await decode(bytes);
-      return { buffer, playbackRate, provider };
+      return { buffer, playbackRate, provider, fingerprint: key };
     } catch {
       return null;
     }
@@ -326,7 +350,10 @@ export async function speak(
 
   const fetched = await fetchLineAudio(speaker, text, mikeAge, mood);
   if (!enabled || generation !== speakGeneration) return 0;
-  if (!fetched) return speakFallback(speaker, text, mikeAge, mood, hooks, generation);
+  if (!fetched || fetched.fingerprint !== audioCacheKey(speaker, text, mikeAge, mood)) {
+    // Never play audio synthesized for a different line.
+    return speakFallback(speaker, text, mikeAge, mood, hooks, generation);
+  }
 
   // Re-resume right before starting: contexts get interrupted by
   // calls/locks/tab switches between turns.
