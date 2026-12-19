@@ -26,3 +26,7 @@ services:
         value: "40"
       - key: SIM_MINUTES_PER_BEAT
         value: "3"
+      # Realistic voices: Edge neural Hindi TTS (free, no key).
+      # Optional Piper fallback paths can be set in the dashboard.
+      - key: TTS_PROVIDER
+        value: "edge"

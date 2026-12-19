@@ -19,8 +19,14 @@ observer: drop events into their world and see how they react.
   with its own episodic memory (importance/recency retrieval), semantic lessons,
   skills that level up, drifting traits, and pairwise relationship scores.
 - **Inner thoughts always visible**, plus mood, room and plan per agent.
-- **Audible voices** (browser speech synthesis, distinct pitch/rate per character;
-  Mike's voice matures with age) with captions + English translations and a growing
+- **Realistic audible voices** — server-synthesized neural Hindi voices
+  (Edge `hi-IN-SwaraNeural` for Viv, `hi-IN-MadhurNeural` for Bob, Mike
+  pitch-lifted and maturing with age; Indian-English voices for English
+  lines), Roman Hinglish transliterated to Devanagari for correct
+  pronunciation, audio prefetched/cached so turns play back-to-back,
+  capturable for recording/streaming. Piper self-hosted fallback
+  (`scripts/fetch-piper.sh`), then browser speech synthesis. Free, no keys.
+  Captions + English translations and a growing
   **family dictionary** of invented words.
 - **3D dollhouse with depth** (Three.js/WebGL): isometric rooms, volumetric
   furniture, day/night lighting, rain, a neighbourhood around the house.
