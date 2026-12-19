@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
-# Optional: self-hosted Piper Hindi voices (offline TTS fallback).
-# Downloads the Piper engine (rhasspy/piper 2023.11.14-2, MIT binary) and two Hindi voices into
+# Optional: self-hosted Piper English voices (offline TTS fallback).
+# Downloads the Piper engine (rhasspy/piper 2023.11.14-2, MIT binary) and two English voices into
 # ./piper-tts/ — nothing is committed to git. Then set:
 #   PIPER_BIN=./piper-tts/piper/piper
-#   PIPER_VOICE_FEMALE=./piper-tts/hi_IN-priyamvada-medium.onnx
-#   PIPER_VOICE_MALE=./piper-tts/hi_IN-rohan-medium.onnx
-# Voice dataset licenses: priyamvada CC-BY-NC-SA-4.0 (non-commercial),
-# rohan per IIT Madras IndicTTS license — check before monetizing audio.
+#   PIPER_VOICE_FEMALE=./piper-tts/en_GB-jenny_dioco-medium.onnx
+#   PIPER_VOICE_MALE=./piper-tts/en_GB-alan-medium.onnx
+# Check voice dataset licenses before monetizing audio.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p piper-tts && cd piper-tts
@@ -26,10 +25,10 @@ if [ ! -x piper/piper ]; then
   tar xzf piper.tar.gz && rm piper.tar.gz
 fi
 
-for voice in priyamvada rohan; do
-  base="https://huggingface.co/rhasspy/piper-voices/resolve/main/hi/hi_IN/${voice}/medium/hi_IN-${voice}-medium"
-  [ -f "hi_IN-${voice}-medium.onnx" ] || curl -fL -o "hi_IN-${voice}-medium.onnx" "${base}.onnx"
-  [ -f "hi_IN-${voice}-medium.onnx.json" ] || curl -fL -o "hi_IN-${voice}-medium.onnx.json" "${base}.onnx.json"
+for voice in jenny_dioco alan; do
+  base="https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/${voice}/medium/en_GB-${voice}-medium"
+  [ -f "en_GB-${voice}-medium.onnx" ] || curl -fL -o "en_GB-${voice}-medium.onnx" "${base}.onnx"
+  [ -f "en_GB-${voice}-medium.onnx.json" ] || curl -fL -o "en_GB-${voice}-medium.onnx.json" "${base}.onnx.json"
 done
 
 echo "Piper ready. Set PIPER_BIN / PIPER_VOICE_FEMALE / PIPER_VOICE_MALE (see header)."
