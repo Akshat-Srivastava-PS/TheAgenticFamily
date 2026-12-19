@@ -1,7 +1,7 @@
 import { linePlaybackSeconds } from '../engine/playback.js';
 import type { AgentId, FamilyState, Utterance } from '../engine/types.js';
 import { Dollhouse } from './scene.js';
-import { speak, toggleVoices, voicesEnabled } from './voices.js';
+import { getVoicesStream, prefetchVoices, speak, toggleVoices, voicesEnabled } from './voices.js';
 import './styles.css';
 
 const $ = (id: string) => document.getElementById(id)!;
@@ -117,8 +117,19 @@ function showLine(u: Utterance): void {
   document.querySelectorAll('#feed .line').forEach((el) => {
     el.classList.toggle('active', (el as HTMLElement).dataset.key === lineKey(u));
   });
-  if (speaker && voicesEnabled()) speak(speaker, u.original, state.agents.mike.ageYears);
   lineUntil = performance.now() + linePlaybackSeconds(u) * 1000;
+  if (speaker && voicesEnabled()) {
+    // Server neural audio; hold the bubble for the ACTUAL audio duration.
+    const shownAt = performance.now();
+    void speak(speaker, u.original, state.agents.mike.ageYears, state.agents[speaker].mood)
+      .then((seconds) => {
+        if (seconds > 0 && currentLine === u) {
+          lineUntil = Math.max(lineUntil, shownAt + seconds * 1000 + 350);
+        }
+      });
+    // Prefetch the next lines' audio while this one plays.
+    prefetchVoices(queue, state.agents.mike.ageYears);
+  }
 }
 
 function playbackTick(now: number): void {
@@ -228,8 +239,12 @@ voicesBtn.onclick = () => {
   voicesBtn.textContent = on ? '🔇 Mute voices' : '🔊 Tap for voices';
   voicesBtn.classList.toggle('tap-voices', !on);
   if (on && currentLine && currentLine.speaker !== 'world' && state) {
-    speak(currentLine.speaker, currentLine.original, state.agents.mike.ageYears);
-    lineUntil = Math.max(lineUntil, performance.now() + 3500);
+    const line = currentLine;
+    void speak(line.speaker as 'viv' | 'bob' | 'mike', line.original, state.agents.mike.ageYears)
+      .then((seconds) => {
+        if (seconds > 0) lineUntil = Math.max(lineUntil, performance.now() + seconds * 1000);
+      });
+    prefetchVoices(queue, state.agents.mike.ageYears);
   }
 };
 $('event-send').onclick = async () => {
@@ -249,7 +264,11 @@ $('stream').onclick = () => {
 let recorder: MediaRecorder | null = null;
 $('record').onclick = async () => {
   if (recorder) { recorder.stop(); recorder = null; $('record').textContent = '● Record session'; return; }
-  const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+  const display = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+  const voices = getVoicesStream();
+  const stream = voices
+    ? new MediaStream([...display.getVideoTracks(), ...voices.getAudioTracks()])
+    : display;
   const chunks: Blob[] = [];
   recorder = new MediaRecorder(stream);
   recorder.ondataavailable = (e) => chunks.push(e.data);
@@ -257,7 +276,7 @@ $('record').onclick = async () => {
     const url = URL.createObjectURL(new Blob(chunks, { type: 'video/webm' }));
     const a = document.createElement('a');
     a.href = url; a.download = `agentic-family-day-${state.day}.webm`; a.click();
-    stream.getTracks().forEach((t) => t.stop());
+    display.getTracks().forEach((t) => t.stop());
   };
   recorder.start();
   $('record').textContent = '■ Stop & download';
