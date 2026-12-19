@@ -45,7 +45,15 @@ function character(id: AgentId, scale: number): THREE.Group {
     new THREE.MeshStandardMaterial({ color: 0x2a1c12, roughness: 0.9 }),
   );
   hair.position.y = 1.76;
-  g.add(body, head, hair);
+  const armGeo = new THREE.CapsuleGeometry(0.11, 0.55, 4, 10);
+  const armMat = new THREE.MeshStandardMaterial({ color: OUTFIT[id], roughness: 0.7 });
+  const armL = new THREE.Group(); const armR = new THREE.Group();
+  const meshL = new THREE.Mesh(armGeo, armMat); meshL.position.y = -0.34; meshL.castShadow = true;
+  const meshR = new THREE.Mesh(armGeo, armMat); meshR.position.y = -0.34; meshR.castShadow = true;
+  armL.add(meshL); armR.add(meshR);
+  armL.position.set(-0.42, 1.28, 0); armR.position.set(0.42, 1.28, 0);
+  armL.name = 'armL'; armR.name = 'armR';
+  g.add(body, head, hair, armL, armR);
   g.scale.setScalar(scale);
   return g;
 }
@@ -57,6 +65,11 @@ export class Dollhouse {
   private sun = new THREE.DirectionalLight(0xffffff, 2.4);
   private chars = new Map<AgentId, THREE.Group>();
   private targets = new Map<AgentId, THREE.Vector3>();
+  private anchors = new Map<AgentId, THREE.Vector3>();
+  private wanderAt = new Map<AgentId, number>();
+  private rooms = new Map<AgentId, Room>();
+  private speaking: AgentId | null = null;
+  private listener: AgentId | null = null;
   private rain: THREE.Points | null = null;
   private clock = new THREE.Clock();
 
@@ -114,6 +127,8 @@ export class Dollhouse {
       const c = character(id, id === 'mike' ? 0.58 : 1);
       this.chars.set(id, c);
       this.targets.set(id, new THREE.Vector3());
+      this.anchors.set(id, new THREE.Vector3());
+      this.wanderAt.set(id, Math.random() * 4);
       this.scene.add(c);
     });
 
@@ -147,7 +162,16 @@ export class Dollhouse {
   update(state: FamilyState): void {
     (Object.keys(state.agents) as AgentId[]).forEach((id, i) => {
       const [x, z] = ROOM_POS[state.agents[id].room];
-      this.targets.get(id)!.set(x + (i - 1) * 0.9, 0.1, z + 0.4);
+      const anchor = this.anchors.get(id)!;
+      const roomChanged = this.rooms.get(id) !== state.agents[id].room;
+      anchor.set(x + (i - 1) * 0.9, 0.1, z + 0.4);
+      if (roomChanged) {
+        this.rooms.set(id, state.agents[id].room);
+        this.targets.get(id)!.copy(anchor);
+        this.wanderAt.set(id, this.clock.elapsedTime + 2 + Math.random() * 4);
+        // First placement: start at home anchor instead of gliding from origin.
+        if (this.chars.get(id)!.position.lengthSq() === 0) this.chars.get(id)!.position.copy(anchor);
+      }
       if (id === 'mike') {
         const age = state.agents.mike.ageYears;
         this.chars.get(id)!.scale.setScalar(Math.min(1, 0.58 + (age - 2) * 0.045));
@@ -163,17 +187,86 @@ export class Dollhouse {
     void t;
   }
 
+  /** Mark who is speaking (gestures + faces listener); null clears. */
+  setSpeaking(id: AgentId | null, listener: AgentId | null = null): void {
+    this.speaking = id;
+    this.listener = listener;
+    if (id) {
+      // Speaker steps toward the listener / room centre so the scene reads.
+      const anchor = this.anchors.get(id)!;
+      const dest = listener && listener !== id
+        ? this.chars.get(listener)!.position.clone().lerp(anchor, 0.45)
+        : anchor.clone();
+      dest.y = 0.1;
+      this.targets.get(id)!.copy(dest);
+      this.wanderAt.set(id, this.clock.elapsedTime + 6);
+    }
+  }
+
+  /** Head position in stage-normalised coordinates (0..1) for DOM bubbles. */
+  screenPosition(id: AgentId): { x: number; y: number } {
+    const group = this.chars.get(id)!;
+    const v = group.position.clone();
+    v.y += 2.25 * group.scale.x;
+    v.project(this.camera);
+    return { x: (v.x + 1) / 2, y: (1 - v.y) / 2 };
+  }
+
   private loop = (): void => {
     requestAnimationFrame(this.loop);
     const dt = Math.min(this.clock.getDelta(), 0.05);
     const time = this.clock.elapsedTime;
     for (const [id, group] of this.chars) {
       const target = this.targets.get(id)!;
-      const before = group.position.clone();
-      group.position.lerp(target, Math.min(1, dt * 1.6));
-      const moving = before.distanceTo(group.position) > 0.002;
-      group.position.y = 0.1 + (moving ? Math.abs(Math.sin(time * 9)) * 0.09 : Math.sin(time * 1.8) * 0.02);
-      if (moving) group.rotation.y = Math.atan2(target.x - before.x, target.z - before.z);
+      const anchor = this.anchors.get(id)!;
+      // Idle life: wander to a new spot in the room every few seconds.
+      if (id !== this.speaking && time >= (this.wanderAt.get(id) ?? 0)) {
+        const spread = this.rooms.get(id) === 'outside' ? 2.2 : 1.35;
+        target.set(
+          anchor.x + (Math.random() * 2 - 1) * spread,
+          0.1,
+          anchor.z + (Math.random() * 2 - 1) * spread * 0.8,
+        );
+        this.wanderAt.set(id, time + 4 + Math.random() * 6);
+      }
+      const dx = target.x - group.position.x;
+      const dz = target.z - group.position.z;
+      const dist = Math.hypot(dx, dz);
+      const speed = id === 'mike' ? 1.15 : 0.85; // Mike scampers
+      const moving = dist > 0.06;
+      if (moving) {
+        const step = Math.min(dist, speed * dt);
+        group.position.x += (dx / dist) * step;
+        group.position.z += (dz / dist) * step;
+        const want = Math.atan2(dx, dz);
+        let diff = want - group.rotation.y;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        group.rotation.y += diff * Math.min(1, dt * 8);
+      } else if (id === this.speaking && this.listener && this.listener !== id) {
+        const lp = this.chars.get(this.listener)!.position;
+        group.rotation.y = Math.atan2(lp.x - group.position.x, lp.z - group.position.z);
+      } else {
+        group.rotation.y += Math.sin(time * 0.7 + group.position.x) * dt * 0.25;
+      }
+      const talking = id === this.speaking;
+      group.position.y = 0.1
+        + (moving ? Math.abs(Math.sin(time * 10)) * 0.09 : Math.sin(time * 1.9 + group.position.x * 2) * 0.025)
+        + (talking ? Math.abs(Math.sin(time * 6)) * 0.05 : 0);
+      const armL = group.getObjectByName('armL');
+      const armR = group.getObjectByName('armR');
+      if (armL && armR) {
+        if (talking) {
+          armL.rotation.z = 2.4 + Math.sin(time * 7) * 0.45;
+          armR.rotation.z = -2.4 - Math.cos(time * 7) * 0.45;
+        } else if (moving) {
+          armL.rotation.z = Math.sin(time * 10) * 0.55;
+          armR.rotation.z = -Math.sin(time * 10) * 0.55;
+        } else {
+          armL.rotation.z = 0.12 + Math.sin(time * 1.9) * 0.08;
+          armR.rotation.z = -0.12 - Math.sin(time * 1.9) * 0.08;
+        }
+      }
     }
     if (this.rain?.visible) {
       const pos = this.rain.geometry.getAttribute('position') as THREE.BufferAttribute;

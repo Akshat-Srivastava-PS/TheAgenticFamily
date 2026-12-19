@@ -26,5 +26,6 @@ export function speak(speaker: AgentId, text: string, mikeAge = 2): void {
   utter.rate = profile.rate;
   const voices = speechSynthesis.getVoices();
   utter.voice = voices.find((v) => /hi|hindi/i.test(v.lang)) ?? voices.find((v) => v.lang.startsWith('en')) ?? null;
+  speechSynthesis.cancel(); // stay in sync with the bubble on screen
   speechSynthesis.speak(utter);
 }
