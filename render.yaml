@@ -18,3 +18,10 @@ services:
         sync: false
       - key: CLOUDFLARE_API_TOKEN
         sync: false
+      # Small model by default: beats run every minute on the free tier.
+      - key: CLOUDFLARE_MODEL
+        value: "@cf/meta/llama-3.1-8b-instruct-fp8-fast"
+      - key: BEAT_SECONDS
+        value: "60"
+      - key: SIM_MINUTES_PER_BEAT
+        value: "3"

@@ -28,7 +28,16 @@ observer: drop events into their world and see how they react.
   house fund toward a bigger home with a garden — full ledger.
 - **Bigger world**: Viv's school, Bob's colleagues, neighbours, relatives, the
   market — recurring named people with evolving relationships.
-- **God mode**: queue events (a surprise visit, a job offer, weather…) and watch.
+- **Continuously generative**: every minute (`BEAT_SECONDS`) the server
+  generates a brand-new scene beat — the family moves purposefully between
+  rooms, talks, argues and makes up in Hindi/English/their own mix, and
+  reacts to god-mode events. Recent lines are passed as do-not-repeat
+  context; if the LLM quota runs out, a varied deterministic generator
+  takes over so the house never freezes or loops. The household clock
+  advances 3 simulated minutes per beat (`SIM_MINUTES_PER_BEAT`) while
+  aging stays exactly one day of life per real day.
+- **God mode**: queue events (a surprise visit, a job offer, weather…) and
+  watch the next beat react to them.
 - **Session recording** (downloadable video) and **stream mode** (16:9 / 9:16,
   LIVE badge, translated captions) for a 24/7 YouTube stream — see `stream/`.
 - **Runs offline with no API keys** in deterministic mock mode; plug in any
