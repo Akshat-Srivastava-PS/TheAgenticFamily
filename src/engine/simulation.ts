@@ -1,5 +1,6 @@
 import { ensureStateShape, generateBeat, pruneState, recentUtterances } from './beat.js';
 import { economyTick, formatINR, houseGoalProgress } from './economy.js';
+import { activeEventsOf, constrainMoves, eventPromptBlock } from './events.js';
 import { getProvider, type LlmProvider } from './llm.js';
 import { decayLessons, pruneMemories, reinforceLesson, retrieveMemories } from './memory.js';
 import type { AgentId, FamilyState, Room, Utterance } from './types.js';
@@ -30,9 +31,9 @@ const WEATHERS = ['clear', 'sunny', 'cloudy', 'light rain', 'heavy rain', 'breez
 
 /** Perceive → think → plan: update needs, room, thought, plan for one hour. */
 export function agentTick(state: FamilyState, r: () => number): void {
-  const rooms = ROOM_BY_HOUR[state.hour] ?? ROOM_BY_HOUR[19];
+  const rooms = constrainMoves(state, { ...(ROOM_BY_HOUR[state.hour] ?? ROOM_BY_HOUR[19]) });
   for (const agent of Object.values(state.agents)) {
-    agent.room = rooms[agent.id];
+    agent.room = rooms[agent.id] ?? agent.room;
     const sleeping = state.hour >= 22 || state.hour < 6;
     agent.needs.energy = clamp(agent.needs.energy + (sleeping ? 9 : -4 - r() * 3));
     agent.needs.hunger = clamp(agent.needs.hunger + (state.hour % 6 === 0 ? -35 : 5));
@@ -83,7 +84,7 @@ export async function dialogue(state: FamilyState, r: () => number): Promise<Utt
       .map((a) => `${a.name} (${a.role}, mood ${a.mood}, thought: ${a.thought})`).join('\n');
     const reply = await provider.complete(
       'You simulate a family of AI agents. Reply ONLY with a JSON array of 3-5 objects: {speaker:"viv"|"bob"|"mike",original,translation,language,thought}. They may speak Hindi, English, a mix, or invented words; translation is always English. Include real friction and affection.',
-      `Day ${state.day}, hour ${state.hour}, weather ${state.weather}, warmth ${state.warmth}, tension ${state.tension}.\n${context}\nQueued event: ${state.queuedEvents[0] ?? 'none'}. Whisper: ${state.whisper ?? 'none'}.\nNever repeat these recent lines:\n${recentUtterances(state, 12).map((u) => `- ${u.speaker}: ${u.original}`).join('\n')}`,
+      `Day ${state.day}, hour ${state.hour}, weather ${state.weather}, warmth ${state.warmth}, tension ${state.tension}.\n${context}\n${eventPromptBlock(state)}Never repeat these recent lines:\n${recentUtterances(state, 12).map((u) => `- ${u.speaker}: ${u.original}`).join('\n')}`,
     );
     if (reply) {
       try {
@@ -205,9 +206,11 @@ export async function advanceDay(
 ): Promise<void> {
   ensureStateShape(state);
   const r = rng(state.day * 7919 + 13);
-  const event = state.queuedEvents.shift();
+  const active = activeEventsOf(state);
+  const event = active[0]?.description;
   economyTick(state.economy, state.day, r);
-  state.weather = pick(r, WEATHERS);
+  // An active weather arc owns the sky until it resolves.
+  if (!active.some((e) => e.kind === 'weather')) state.weather = pick(r, WEATHERS);
   state.tension = clamp(state.tension + (r() * 24 - 14) + (event ? 8 : 0));
   state.warmth = clamp(state.warmth + (r() * 16 - 7) - (state.tension > 55 ? 5 : 0));
 
@@ -217,7 +220,7 @@ export async function advanceDay(
   const utterances = state.today.length ? state.today.slice(-160) : await dialogue(state, r);
   state.days.push({
     day: state.day, title, warmth: Math.round(state.warmth), tension: Math.round(state.tension),
-    summary: `${event ? `God-mode event: ${event}. ` : ''}Weather ${state.weather}. Balance ${formatINR(state.economy.balance)}, house fund ${houseGoalProgress(state.economy)}%. Warmth ${Math.round(state.warmth)}, tension ${Math.round(state.tension)}.`,
+    summary: `${active.length ? `Living through: ${active.map((e) => e.description).join('; ')}. ` : ''}Weather ${state.weather}. Balance ${formatINR(state.economy.balance)}, house fund ${houseGoalProgress(state.economy)}%. Warmth ${Math.round(state.warmth)}, tension ${Math.round(state.tension)}.`,
     utterances,
   });
   reflect(state, r);

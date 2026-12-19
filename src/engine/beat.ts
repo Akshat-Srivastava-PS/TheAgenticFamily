@@ -1,7 +1,12 @@
 import { formatINR, houseGoalProgress } from './economy.js';
+import {
+  activateEvent, activeEventsOf, constrainMoves, eventPromptBlock,
+  isAnchored, setWhisper, tickEvents,
+} from './events.js';
+import { eventMockTurn } from './event-lines.js';
 import { getProvider, type LlmProvider } from './llm.js';
 import { pruneMemories, retrieveMemories } from './memory.js';
-import type { AgentId, FamilyState, Room, Utterance } from './types.js';
+import type { AgentId, EventKind, FamilyState, Room, Utterance, WorldEvent } from './types.js';
 
 /**
  * The living loop's heartbeat. Every beat the family perceives its current
@@ -28,6 +33,16 @@ export function ensureStateShape(state: FamilyState): FamilyState {
   state.lastLlmError ??= null;
   state.today ??= [];
   state.queuedEvents ??= [];
+  state.activeEvents ??= [];
+  state.eventHistory ??= [];
+  state.whisperState ??= null;
+  // Legacy queued events become persistent arcs immediately, so the
+  // surroundings change now and the family reacts from the next turn.
+  while (state.queuedEvents.length) {
+    activateEvent(state, state.queuedEvents.shift()!);
+  }
+  // Legacy plain whisper becomes a multi-turn nudge to Viv.
+  if (state.whisper && !state.whisperState) setWhisper(state, state.whisper, 'viv');
   return state;
 }
 
@@ -61,6 +76,8 @@ export function pruneState(state: FamilyState): void {
     if (d.utterances.length > 160) d.utterances = d.utterances.slice(-160);
   }
   if (state.lexicon.length > 300) state.lexicon = state.lexicon.slice(-300);
+  if ((state.eventHistory?.length ?? 0) > 20) state.eventHistory = state.eventHistory!.slice(-20);
+  if ((state.activeEvents?.length ?? 0) > 8) state.activeEvents = state.activeEvents!.slice(-8);
   state.memories = pruneMemories(state.memories, state.day * 24 + state.hour);
 }
 
@@ -489,7 +506,6 @@ export function parseTurnReply(
 
 async function llmTurn(
   state: FamilyState, provider: LlmProvider, speaker: AgentId,
-  events: string[], whisper: string | null,
 ): Promise<ParsedTurn | null> {
   const recent = recentUtterances(state, 10);
   const last = recent[recent.length - 1];
@@ -512,6 +528,8 @@ async function llmTurn(
     `"speaker":"${speaker}","original":string,"translation":string,"language":string,` +
     '"moves":{"viv":room,"bob":room,"mike":room},' +
     '"thoughts":{"viv":string,"bob":string,"mike":string},' +
+    '"plans":{"viv":string,"bob":string,"mike":string},' +
+    '"moods":{"viv":string,"bob":string,"mike":string},' +
     '"warmthDelta":number,"tensionDelta":number}. ' +
     'Rooms: kitchen, living, bedroom, kids, bathroom, garden, outside. Move people purposefully ' +
     '(cooking->kitchen, story->kids, work->living/bedroom, play->garden/living, bath->bathroom, sleep->bedroom/kids). ' +
@@ -527,8 +545,7 @@ async function llmTurn(
     `Goals: ${state.goals.map((g) => `${g.title} ${Math.round(g.progress)}%`).join('; ')}.\n` +
     `World: ${state.world.map((p) => `${p.name} (${p.relation})`).join(', ')}. ` +
     `Words: ${state.lexicon.slice(-6).map((l) => `${l.word}=${l.meaning}`).join('; ')}.\n` +
-    (events.length ? `GOD-MODE EVENT happening NOW — react to it visibly: ${events.join('; ')}\n` : '') +
-    (whisper ? `A whisper in Viv's mind: ${whisper}\n` : '') +
+    eventPromptBlock(state) +
     `Conversation so far:\n${recent.map((u) => `- ${u.speaker}: ${u.original}`).join('\n') || '- (silence)'}\n` +
     (last ? `Just said by ${last.speaker}: "${last.original}" — ${state.agents[speaker].name} responds to THAT.\n` : '') +
     `Do-not-repeat: ${recent.map((u) => u.original).join(' | ') || 'none'}`;
@@ -549,24 +566,68 @@ async function llmTurn(
   return turn;
 }
 
-/** Mock turn: one line from a scene that stays coherent across 3 turns. */
-function mockTurn(
-  state: FamilyState, speaker: AgentId, events: string[], whisper: string | null,
-): ParsedTurn {
-  const draft = mockDraft(state, events, whisper, speaker);
+/** Mock turn: event arcs first, whisper nudge, else a coherent scene. */
+function mockTurn(state: FamilyState, speaker: AgentId): ParsedTurn {
+  const events = activeEventsOf(state);
+  const whisper = state.whisperState;
+  const recent = recentUtterances(state, 40).map((u) => u.original);
+  if (events.length) {
+    // Primary arc: a fresh arrival outranks older arcs; otherwise rotate
+    // so stacked events all stay in the conversation.
+    const primary = events.find((e) => e.phase === 'arrival')
+      ?? events[(state.beatCount ?? 0) % events.length];
+    const ev = eventMockTurn(state, primary, speaker, recent);
+    const thoughts = { ...ev.thoughts };
+    if (whisper && whisper.turnsLeft > 0) {
+      thoughts[whisper.agent] = `A whisper keeps returning: ${whisper.text} (${thoughts[whisper.agent] ?? ''})`.trim();
+    }
+    return {
+      topic: ev.topic, tone: ev.tone, moves: ev.moves, thoughts,
+      plans: ev.plans, moods: ev.moods, line: ev.line,
+      warmthDelta: ev.tone === 'playful' ? 2 : 1,
+      tensionDelta: primary.kind === 'illness' || primary.kind === 'power' ? 1 : -1,
+    };
+  }
+  if (whisper && whisper.turnsLeft > 0 && speaker === whisper.agent) {
+    const draft = mockDraft(state, [], null, speaker);
+    const name = state.agents[speaker].name;
+    const original = speaker === 'mike'
+      ? `Mama, ${whisper.text}!`
+      : speaker === 'viv'
+        ? `Ek khayal baar-baar aa raha hai… ${whisper.text}. Is par sochna padega.`
+        : `Okay, this thought will not leave me: ${whisper.text}. Let us act on it.`;
+    const thoughts = { ...draft.thoughts };
+    thoughts[speaker] = `The whisper again: ${whisper.text}`;
+    for (const id of AGENT_IDS) {
+      if (id !== speaker) thoughts[id] = `${name} seems pulled by something — ${whisper.text}.`;
+    }
+    const plans = { ...draft.plans };
+    plans[speaker] = `Follow the nudge: ${whisper.text}`;
+    return {
+      topic: `whisper: ${whisper.text}`.slice(0, 80), tone: 'calm',
+      moves: draft.moves, thoughts, plans, moods: draft.moods,
+      line: {
+        speaker, original: original.slice(0, 240),
+        translation: `A thought keeps returning to ${name}: ${whisper.text}`,
+        language: speaker === 'bob' ? 'English' : 'Hindi mix',
+      },
+      warmthDelta: 1, tensionDelta: 0,
+    };
+  }
+  const draft = mockDraft(state, [], null, speaker);
   const spoken = draft.lines.filter((l) => l.speaker !== 'world');
-  // The chosen speaker's line from this scene's exchange, so mock turns
-  // follow the same rotation and each line answers the previous one.
   const line = spoken.find((l) => l.speaker === speaker) ?? spoken[0];
-  // Listeners visibly think about what they just heard before answering.
   const lastHeard = recentUtterances(state, 4).filter((u) => u.speaker !== 'world').pop();
   const thoughts = { ...draft.thoughts };
+  if (whisper && whisper.turnsLeft > 0) {
+    thoughts[whisper.agent] = `A whisper keeps returning: ${whisper.text}`;
+  }
   if (lastHeard && lastHeard.speaker !== speaker) {
     for (const id of AGENT_IDS) {
       if (id === speaker) continue;
       const heard = lastHeard.original.length > 42
         ? `${lastHeard.original.slice(0, 42)}…` : lastHeard.original;
-      thoughts[id] = `${draft.thoughts[id] ?? ''} (${state.agents[lastHeard.speaker as AgentId].name} said "${heard}" — my turn soon.)`.trim();
+      thoughts[id] = `${thoughts[id] ?? draft.thoughts[id] ?? ''} (${state.agents[lastHeard.speaker as AgentId].name} said "${heard}" — my turn soon.)`.trim();
     }
   }
   return {
@@ -589,16 +650,25 @@ export async function generateBeat(
   opts: { provider?: LlmProvider; now?: number } = {},
 ): Promise<BeatResult> {
   ensureStateShape(state);
-  const events = state.queuedEvents.splice(0, state.queuedEvents.length);
-  const whisper = state.whisper;
-  state.whisper = null;
+  const events = activeEventsOf(state);
   const provider = opts.provider ?? getProvider();
   const speaker = chooseNextSpeaker(state);
 
   let turn: ParsedTurn | null = null;
   let source = 'mock';
   if (provider.name !== 'mock') {
-    turn = await llmTurn(state, provider, speaker, events, whisper);
+    turn = await llmTurn(state, provider, speaker);
+    if (turn && events.length) {
+      // Anchoring guarantee: while an arc is arriving/adapting, a turn
+      // that ignores it entirely is replaced by an event-aware turn.
+      // In the resolving phase drift is allowed on alternate turns.
+      const text = `${turn.line.original} ${turn.line.translation} ${Object.values(turn.thoughts).join(' ')}`;
+      const mustAnchor = events.some((e) => e.phase !== 'resolving' || e.turnsElapsed % 2 === 0);
+      if (mustAnchor && !events.some((e) => isAnchored(text, e))) {
+        provider.lastError = 'LLM turn ignored the active god-mode event; used event-aware fallback';
+        turn = null;
+      }
+    }
     if (turn) {
       source = provider.name;
       state.lastLlmError = provider.lastError ?? null;
@@ -607,9 +677,10 @@ export async function generateBeat(
     }
   }
   if (!turn) {
-    turn = mockTurn(state, speaker, events, whisper);
+    turn = mockTurn(state, speaker);
     source = provider.name === 'mock' ? 'mock' : 'mock-fallback';
   }
+  turn.moves = constrainMoves(state, turn.moves);
 
   state.beatCount = (state.beatCount ?? 0) + 1;
   const beat = state.beatCount;
@@ -640,13 +711,33 @@ export async function generateBeat(
   state.tension = clamp(state.tension + turn.tensionDelta / 2);
   if (turn.newWord) state.lexicon.push({ ...turn.newWord, day: state.day });
 
+  // Advance arcs; collect arrival/resolution world lines for the feed.
+  const resolvedNow = tickEvents(state);
+  if (state.whisperState) {
+    state.whisperState.turnsLeft -= 1;
+    if (state.whisperState.turnsLeft <= 0) setWhisper(state, null);
+  }
   const lines: Utterance[] = [];
-  if (events.length) {
-    lines.push({
-      id: `u-d${state.day}-b${beat}-world`, beat, speaker: 'world',
-      original: `⚡ ${events.join('; ')}`, translation: `Event: ${events.join('; ')}`,
-      language: 'world', room: 'living', hour: state.hour,
-    });
+  for (const ev of activeEventsOf(state)) {
+    if (!ev.announced) {
+      ev.announced = true;
+      lines.push({
+        id: `u-d${state.day}-b${beat}-world-${ev.id}`, beat, speaker: 'world',
+        original: `⚡ ${ev.description}`, translation: `Event: ${ev.description}`,
+        language: 'world', room: 'living', hour: state.hour,
+      });
+    }
+  }
+  for (const ev of resolvedNow) {
+    if (!ev.announced) {
+      ev.announced = true;
+      lines.push({
+        id: `u-d${state.day}-b${beat}-world-done-${ev.id}`, beat, speaker: 'world',
+        original: `🌤️ Settled: ${ev.description}`,
+        translation: `Resolved: ${ev.description}`,
+        language: 'world', room: 'living', hour: state.hour,
+      });
+    }
   }
   lines.push({
     id: `u-d${state.day}-b${beat}-0`, beat,
@@ -661,12 +752,12 @@ export async function generateBeat(
   state.today.push(...lines);
 
   // Episodic memory: salient turns are remembered, ordinary ones fade.
-  if (events.length || turn.tone === 'friction' || turn.tone === 'makeup' || beat % 30 === 0) {
+  if (turn.tone === 'friction' || turn.tone === 'makeup' || beat % 30 === 0) {
     for (const id of AGENT_IDS) {
       state.memories.push({
         id: `mem-${id}-b${beat}`, agent: id, day: state.day,
         text: `Day ${state.day} ${turn.topic}: ${turn.line.speaker === id ? turn.line.original : turn.thoughts[id] ?? ''}`.slice(0, 240),
-        importance: events.length ? 0.85 : turn.tone === 'friction' ? 0.7 : 0.5,
+        importance: turn.tone === 'friction' ? 0.7 : 0.5,
         valence: turn.tone === 'friction' ? -0.4 : 0.5,
         createdAt: state.day * 24 + state.hour,
       });

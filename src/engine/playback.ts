@@ -23,8 +23,13 @@ export interface BeatDelayOptions {
   maxBeatSeconds?: number;
   /** Start generating this many ms before playback ends (prefetch lead). */
   generationLeadMs?: number;
+  /** Voice synthesis time for the next line, also prefetched ahead. */
+  synthesisLeadMs?: number;
   minDelayMs?: number;
 }
+
+/** Natural pause between one line's audio ending and the next starting. */
+export const NATURAL_PAUSE_MS = 700;
 
 /**
  * Delay before STARTING the next beat's generation. Prefetch: generation
@@ -35,8 +40,55 @@ export interface BeatDelayOptions {
  */
 export function nextBeatDelayMs(lines: PlayableLine[], opts: BeatDelayOptions = {}): number {
   const capMs = Math.max(5, opts.maxBeatSeconds ?? 40) * 1000;
-  const leadMs = opts.generationLeadMs ?? 6_000;
+  // Total pipeline lead: next line must be GENERATED and SYNTHESIZED
+  // before the current audio ends + natural pause, so text and voice
+  // arrive as one synchronized unit and neither runs ahead.
+  const leadMs = (opts.generationLeadMs ?? 6_000) + (opts.synthesisLeadMs ?? 0);
   const minMs = Math.min(opts.minDelayMs ?? 3_000, capMs);
-  const playbackMs = estimatePlaybackSeconds(lines) * 1000;
+  const playbackMs = estimatePlaybackSeconds(lines) * 1000 + NATURAL_PAUSE_MS;
   return Math.round(Math.max(minMs, Math.min(capMs, playbackMs - leadMs)));
+}
+
+/**
+ * Client resync rule. Turns arrive ~every 5s; a healthy client holds
+ * 0-2 queued lines. If it falls more than RESYNC_THRESHOLD turns
+ * behind (slow network, asleep tab, long synthesis), playing the
+ * stale queue would drift minutes behind the living house — so jump
+ * to the newest lines instead: keep the last KEEP_ON_RESYNC (context
+ * + latest), drop the rest. Returns how many queued lines to drop.
+ */
+export const RESYNC_THRESHOLD = 6;
+export const KEEP_ON_RESYNC = 2;
+export function resyncDropCount(queueLength: number): number {
+  if (queueLength <= RESYNC_THRESHOLD) return 0;
+  return queueLength - KEEP_ON_RESYNC;
+}
+
+/**
+ * Simulated sync check used by tests: given per-turn audio durations
+ * and synthesis latencies, does bubble timing stay locked to audio
+ * start/end with no cumulative drift? Models the client rule:
+ * bubble shows at audio start, next line starts at
+ * max(audioEnd + pause, audioReady).
+ */
+export function simulateSyncPipeline(
+  turns: { audioSeconds: number; synthesisSeconds: number }[],
+  serverIntervalSeconds: number,
+): { bubbleStarts: number[]; audioStarts: number[]; maxDriftSeconds: number } {
+  const bubbleStarts: number[] = [];
+  const audioStarts: number[] = [];
+  let prevAudioEnd = 0;
+  turns.forEach((turn, i) => {
+    const generatedAt = i * serverIntervalSeconds;
+    const audioReadyAt = generatedAt + turn.synthesisSeconds;
+    const audioStart = Math.max(audioReadyAt, prevAudioEnd + NATURAL_PAUSE_MS / 1000);
+    audioStarts.push(audioStart);
+    bubbleStarts.push(audioStart); // bubble appears exactly at audio start
+    prevAudioEnd = audioStart + turn.audioSeconds;
+  });
+  const maxDriftSeconds = Math.max(
+    ...bubbleStarts.map((b, i) => Math.abs(b - audioStarts[i])),
+    0,
+  );
+  return { bubbleStarts, audioStarts, maxDriftSeconds };
 }

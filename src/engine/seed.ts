@@ -4,7 +4,7 @@ import type { FamilyState } from './types.js';
 export function seedState(): FamilyState {
   return {
     day: 1, hour: 19, minute: 0, beatCount: 0, lastBeatAt: null, lastBeatSource: null, lastTopic: null, weather: 'clear evening', warmth: 86, tension: 26, paused: false,
-    whisper: null, queuedEvents: [],
+    whisper: null, queuedEvents: [], activeEvents: [], eventHistory: [], whisperState: null,
     agents: {
       viv: {
         id: 'viv', name: 'Viv', role: 'mother · schoolteacher', ageYears: 29,

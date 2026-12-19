@@ -31,6 +31,47 @@ export interface Utterance {
 export interface DayRecord { day: number; title: string; summary: string; warmth: number; tension: number; utterances: Utterance[] }
 export interface WorldPerson { name: string; relation: string; place: string; relationship: number; note: string }
 
+export type EventKind =
+  | 'visitor' | 'weather' | 'power' | 'festival' | 'pet' | 'object'
+  | 'illness' | 'money' | 'job' | 'generic';
+export type EventPhase = 'arrival' | 'adapting' | 'resolving' | 'resolved';
+
+/**
+ * A god-mode event as a persistent arc, not a one-line interruption: it
+ * stays active for many turns, reshapes the scene, anchors conversation,
+ * and only gradually resolves.
+ */
+export interface WorldEvent {
+  id: string;
+  description: string;
+  kind: EventKind;
+  phase: EventPhase;
+  startedBeat: number;
+  startedDay: number;
+  /** Watchable arc length in turns (scaled by kind / stated duration). */
+  durationTurns: number;
+  turnsElapsed: number;
+  /** World line still owed to the feed (arrival / resolution announcement). */
+  announced: boolean;
+  visitorName?: string;
+  /** Agent the event centres on (illness, job news…). */
+  subject?: AgentId;
+  /** Prop that appears in the house (pet, toy, gift…). */
+  propLabel?: string;
+  /** Pet/object arcs settle into the home; the prop stays after resolving. */
+  persistent?: boolean;
+  /** Human-readable derived effects, shown in the god-mode panel. */
+  effects: string[];
+  resolvedBeat?: number;
+}
+
+/** A whisper is a strong multi-turn nudge to one chosen agent. */
+export interface ActiveWhisper {
+  text: string;
+  agent: AgentId;
+  turnsLeft: number;
+}
+
 export interface Economy {
   balance: number; savingsGoal: number; savedForHouse: number;
   monthly: { vivSalary: number; bobSalary: number; rent: number; bills: number; groceries: number; schoolFees: number };
@@ -47,5 +88,10 @@ export interface FamilyState {
   memories: MemoryItem[]; lessons: Lesson[]; lexicon: LexiconEntry[];
   days: DayRecord[]; world: WorldPerson[];
   queuedEvents: string[]; whisper: string | null; paused: boolean;
+  /** Persistent god-mode event arcs currently reshaping the world. */
+  activeEvents?: WorldEvent[];
+  /** Recently resolved arcs (kept for UI, memories, persistent props). */
+  eventHistory?: WorldEvent[];
+  whisperState?: ActiveWhisper | null;
   today: Utterance[];
 }
