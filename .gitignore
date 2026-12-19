@@ -6,3 +6,4 @@ data/
 recordings/
 .DS_Store
 coverage/
+piper-tts/
