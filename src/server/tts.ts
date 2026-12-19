@@ -40,6 +40,10 @@ export interface SynthesizedAudio {
 
 interface CacheEntry extends SynthesizedAudio { at: number }
 const cache = new Map<string, CacheEntry>();
+/** Cache epoch = process start; every restart/deploy flushes the LRU
+ *  (in-memory anyway) and keys are epoch-stamped so nothing stale
+ *  can be served across deploys. */
+export const TTS_CACHE_EPOCH = new Date().toISOString();
 const CACHE_MAX = 240;
 const inflight = new Map<string, Promise<SynthesizedAudio>>();
 
@@ -152,7 +156,7 @@ export async function synthesizeLine(
 ): Promise<SynthesizedAudio> {
   const mode = (process.env.TTS_PROVIDER ?? 'edge').toLowerCase();
   if (mode === 'off') throw new Error('tts disabled (TTS_PROVIDER=off)');
-  const key = cacheKey(speaker, text, mikeAgeYears, mood);
+  const key = `${TTS_CACHE_EPOCH}:${cacheKey(speaker, text, mikeAgeYears, mood)}`;
   const hit = cache.get(key);
   if (hit) {
     ttsStats.cacheHits += 1;
@@ -215,6 +219,7 @@ export function ttsHealth() {
     mode: process.env.TTS_PROVIDER ?? 'edge',
     piperConfigured: piperConfigured(),
     cacheSize: cache.size,
+    cacheEpoch: TTS_CACHE_EPOCH,
     synthesized: ttsStats.synthesized,
     cacheHits: ttsStats.cacheHits,
     fallbacks: ttsStats.fallbacks,

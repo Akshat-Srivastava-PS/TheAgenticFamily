@@ -1,3 +1,4 @@
+import { lineFingerprint } from '../engine/tts-text.js';
 import cors from '@fastify/cors';
 import fastifyStatic from '@fastify/static';
 import Fastify from 'fastify';
@@ -14,6 +15,15 @@ import { FamilyDb } from './db.js';
 import { prefetchLine, synthesizeLine, ttsHealth } from './tts.js';
 
 const app = Fastify({ logger: true });
+
+// No HTTP caching anywhere it can go stale: API + HTML always fresh.
+// (Hashed Vite assets may cache; index.html must not.)
+app.addHook('onSend', async (req, reply) => {
+  const type = String(reply.getHeader('content-type') ?? '');
+  if (req.url.startsWith('/api/') || req.url === '/health' || type.includes('text/html')) {
+    reply.header('cache-control', 'no-store');
+  }
+});
 await app.register(cors, { origin: true });
 
 const db = new FamilyDb();
@@ -158,7 +168,8 @@ app.post<{ Body: { speaker: string; text: string; mikeAge?: number; mood?: strin
         .header('content-type', result.contentType)
         .header('x-tts-provider', result.provider)
         .header('x-tts-playback-rate', String(result.playbackRate))
-        .header('cache-control', 'public, max-age=86400')
+        .header('cache-control', 'no-store')
+        .header('x-tts-line-hash', lineFingerprint(speaker, text.trim(), Math.min(30, Math.max(0, Number(req.body.mikeAge ?? 2) || 2)), String(req.body.mood ?? '').slice(0, 40)))
         .send(result.audio);
     } catch (err) {
       app.log.warn({ err: err instanceof Error ? err.message : String(err) }, 'tts failed');
