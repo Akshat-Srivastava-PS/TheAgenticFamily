@@ -3,12 +3,12 @@ import { seedState } from '../src/engine/seed.js';
 import { advanceDay, advanceHour } from '../src/engine/simulation.js';
 
 describe('seed canon', () => {
-  it('matches Day 1: The Day Loket Went Up', () => {
+  it('matches Day 1: The Day the Rocket Went Up', () => {
     const s = seedState();
-    expect(s.days[0].title).toBe('The Day Loket Went Up');
+    expect(s.days[0].title).toBe('The Day the Rocket Went Up');
     expect(s.warmth).toBe(86);
     expect(s.tension).toBe(26);
-    expect(s.lexicon.map((l) => l.word)).toEqual(['golu-molu', 'loket', 'dabba-nagar']);
+    expect(s.lexicon.map((l) => l.word)).toEqual(['sweetheart', 'zoom-rocket', 'Box City']);
     expect(s.agents.mike.ageYears).toBe(2);
   });
 });

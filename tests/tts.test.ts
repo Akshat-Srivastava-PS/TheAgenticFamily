@@ -62,15 +62,15 @@ describe('speech language detection', () => {
 });
 
 describe('voice plans', () => {
-  it('gives Viv and Bob distinct Hindi neural voices', () => {
-    const viv = voicePlan('viv', 'गोलू-मोलू, खाना तैयार है।');
-    const bob = voicePlan('bob', 'Arre, main sab manage karta hoon.');
-    expect(viv.edgeVoice).toBe('hi-IN-SwaraNeural');
-    expect(bob.edgeVoice).toBe('hi-IN-MadhurNeural');
+  it('gives Viv and Bob distinct Indian-English neural voices', () => {
+    const viv = voicePlan('viv', 'Sweetheart, dinner is ready.');
+    const bob = voicePlan('bob', 'I will manage everything today.');
+    expect(viv.edgeVoice).toBe('en-IN-NeerjaNeural');
+    expect(bob.edgeVoice).toBe('en-IN-PrabhatNeural');
     expect(viv.piperVoice).toBe('female');
     expect(bob.piperVoice).toBe('male');
-    expect(bob.spokenText).not.toMatch(/manage karta/);
-    expect(bob.spokenText).toContain('करता');
+    expect(viv.language).toBe('en');
+    expect(bob.spokenText).toBe('I will manage everything today.');
   });
 
   it('uses Indian-English voices for English lines', () => {
@@ -81,8 +81,8 @@ describe('voice plans', () => {
   });
 
   it('Mike is pitch-lifted as a toddler and matures with age', () => {
-    const toddler = voicePlan('mike', 'Mama, mera loket upar gaya!', 2);
-    const teen = voicePlan('mike', 'Mama, mera loket upar gaya!', 13);
+    const toddler = voicePlan('mike', 'Mama, my rocket went up!', 2);
+    const teen = voicePlan('mike', 'Mama, my rocket went up!', 13);
     expect(toddler.pitchHz).toBeGreaterThan(35);
     expect(toddler.playbackRate).toBeGreaterThan(1.2);
     expect(teen.pitchHz).toBeLessThanOrEqual(8);
@@ -90,8 +90,8 @@ describe('voice plans', () => {
   });
 
   it('mood adjusts prosody', () => {
-    const calm = voicePlan('viv', 'खाना तैयार है।', 2, 'calm');
-    const excited = voicePlan('viv', 'खाना तैयार है।', 2, 'excited');
+    const calm = voicePlan('viv', 'Dinner is ready.', 2, 'calm');
+    const excited = voicePlan('viv', 'Dinner is ready.', 2, 'excited');
     expect(excited.ratePct).toBeGreaterThan(calm.ratePct);
     expect(excited.pitchHz).toBeGreaterThan(calm.pitchHz);
   });

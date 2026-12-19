@@ -20,7 +20,7 @@ describe('memory', () => {
   it('retrieves important recent memories first', () => {
     const s = seedState();
     const top = retrieveMemories(s.memories, 'mike', 48, 1);
-    expect(top[0].text).toContain('loket');
+    expect(top[0].text).toContain('rocket');
   });
   it('scores decay with age', () => {
     const m = seedState().memories[0];
