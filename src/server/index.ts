@@ -5,6 +5,8 @@ import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ensureStateShape } from '../engine/beat.js';
+import { activateEvent, resolveEvent, setWhisper } from '../engine/events.js';
+import type { AgentId } from '../engine/types.js';
 import { getProvider } from '../engine/llm.js';
 import { nextBeatDelayMs } from '../engine/playback.js';
 import { advanceDay, advanceHour, runBeat } from '../engine/simulation.js';
@@ -79,6 +81,9 @@ async function livingBeat(): Promise<void> {
     schedule(nextBeatDelayMs(lines, {
       maxBeatSeconds: beatCapSeconds,
       generationLeadMs: Math.min(8_000, Math.max(1_000, lastGenerationMs)),
+      // Voice must be synthesized before the current audio ends, or
+      // text runs ahead of voice. Measured TTS latency drives the lead.
+      synthesisLeadMs: Math.min(6_000, Math.max(500, ttsHealth().lastLatencyMs ?? 1_500)),
     }));
   } catch (err) {
     app.log.error(err, 'living turn failed; retrying shortly');
@@ -108,6 +113,10 @@ app.get('/health', async () => ({
   lastGenerationMs,
   nextBeatInSeconds: Math.max(0, Math.round((nextBeatAt - Date.now()) / 1000)),
   lastLlmError: state.lastLlmError ?? getProvider().lastError ?? null,
+  activeEvents: (state.activeEvents ?? []).map((e) => ({
+    id: e.id, description: e.description, kind: e.kind, phase: e.phase,
+    turnsElapsed: e.turnsElapsed, durationTurns: e.durationTurns,
+  })),
   tts: ttsHealth(),
 }));
 app.get('/api/home', async () => state);
@@ -166,19 +175,37 @@ app.post<{ Body: { hours?: number; day?: boolean } }>('/api/advance', async (req
   return state;
 });
 
-/** God mode: drop an event into their world; the next beat reacts to it. */
+/**
+ * God mode: drop an event into their world. It activates IMMEDIATELY —
+ * surroundings, banner and economy change on the next poll (seconds),
+ * the family reacts from the next turn, and the arc persists
+ * (arrival → adapting → resolving) until it resolves or is ended here.
+ */
 app.post<{ Body: { event: string } }>('/api/events', async (req, reply) => {
   const event = req.body?.event?.trim();
   if (!event) return reply.code(400).send({ error: 'event required' });
-  state.queuedEvents.push(event.slice(0, 200));
+  const arc = activateEvent(state, event.slice(0, 200));
   persist();
-  return { queued: state.queuedEvents };
+  return { active: arc, activeEvents: state.activeEvents };
 });
 
-app.post<{ Body: { whisper: string | null } }>('/api/whisper', async (req) => {
-  state.whisper = req.body?.whisper?.slice(0, 200) ?? null;
+/** End an active event arc now (god-mode resolve button). */
+app.post<{ Body: { id: string } }>('/api/events/resolve', async (req, reply) => {
+  const id = req.body?.id?.trim();
+  if (!id) return reply.code(400).send({ error: 'id required' });
+  const resolved = resolveEvent(state, id);
+  if (!resolved) return reply.code(404).send({ error: 'no such active event' });
   persist();
-  return { whisper: state.whisper };
+  return { resolved, activeEvents: state.activeEvents };
+});
+
+/** Whisper: a strong multi-turn nudge to one chosen agent (default Viv). */
+app.post<{ Body: { whisper: string | null; agent?: string } }>('/api/whisper', async (req) => {
+  const agent: AgentId = req.body?.agent === 'bob' || req.body?.agent === 'mike'
+    ? req.body.agent : 'viv';
+  setWhisper(state, req.body?.whisper?.slice(0, 200) ?? null, agent);
+  persist();
+  return { whisper: state.whisper, whisperState: state.whisperState };
 });
 
 /** Pause/resume — pausing also stops the living loop. */
