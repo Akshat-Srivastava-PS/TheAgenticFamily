@@ -1,1 +1,44 @@
-{"$schema":"https://openapi.vercel.sh/vercel.json","buildCommand":"npm run build:client","outputDirectory":"dist/client","rewrites":[{"destination":"https://agentic-family.onrender.com/api/:path*","source":"/api/:path*"},{"destination":"https://agentic-family.onrender.com/health","source":"/health"}]}
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "buildCommand": "npm run build:client",
+  "outputDirectory": "dist/client",
+  "rewrites": [
+    {
+      "destination": "https://agentic-family.onrender.com/api/:path*",
+      "source": "/api/:path*"
+    },
+    {
+      "destination": "https://agentic-family.onrender.com/health",
+      "source": "/health"
+    }
+  ],
+  "headers": [
+    {
+      "source": "/",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-store, no-cache, must-revalidate"
+        }
+      ]
+    },
+    {
+      "source": "/index.html",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-store, no-cache, must-revalidate"
+        }
+      ]
+    },
+    {
+      "source": "/api/:path*",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-store"
+        }
+      ]
+    }
+  ]
+}
