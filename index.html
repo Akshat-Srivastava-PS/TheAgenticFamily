@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>The Agentic Family — Raising Mike</title>
+</head>
+<body>
+  <header>
+    <h1>The Agentic Family <span>Raising Mike</span></h1>
+    <div id="clock"></div>
+    <div class="controls">
+      <button id="advance-hour">+1 hour</button>
+      <button id="advance-day">+1 day</button>
+      <button id="voices">🔊 Voices</button>
+      <button id="record">● Record session</button>
+      <button id="stream">Stream mode</button>
+    </div>
+  </header>
+  <main id="layout">
+    <section id="stage">
+      <canvas id="scene"></canvas>
+      <div id="live-badge" hidden>● LIVE</div>
+      <div id="caption"></div>
+    </section>
+    <aside id="panels">
+      <section class="card"><h2>Inner thoughts (always visible)</h2><div id="thoughts"></div></section>
+      <section class="card"><h2>Conversation</h2><div id="feed"></div></section>
+      <section class="card"><h2>Household economy</h2><div id="economy"></div></section>
+      <section class="card"><h2>Goals</h2><div id="goals"></div></section>
+      <section class="card"><h2>Family dictionary</h2><div id="dictionary"></div></section>
+      <section class="card"><h2>God mode</h2>
+        <input id="event-input" placeholder="Drop an event… e.g. Dadi visits for a week" />
+        <button id="event-send">Send event</button>
+        <div id="queued"></div>
+      </section>
+      <p class="note">Viv, Bob and Mike are simulated learning agents — not conscious. Mike ages in real time: one simulated day = one day of his life.</p>
+    </aside>
+  </main>
+  <script type="module" src="/src/client/main.ts"></script>
+</body>
+</html>
