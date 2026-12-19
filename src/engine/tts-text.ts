@@ -282,3 +282,24 @@ export function voicePlan(
     synthPitch: 1 + 0.9 * ageLift, synthRate: 0.95, synthLang: 'en-IN',
   };
 }
+
+/**
+ * Fingerprint of exactly what audio a line should contain:
+ * speaker + text + Mike's age bucket + mood. Shared by server
+ * (x-tts-line-hash response header) and client (verifies before
+ * playing), so stale/cached audio for a DIFFERENT line can never
+ * be played under new captions. FNV-1a, synchronous both sides.
+ */
+export function lineFingerprint(
+  speaker: AgentId, text: string, mikeAge = 2, mood = '',
+): string {
+  const input = `${speaker}|${text.trim()}|${Math.round(mikeAge * 2) / 2}|${mood}`;
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193 ^ input.length;
+  for (let i = 0; i < input.length; i++) {
+    const c = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b) >>> 0;
+  }
+  return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
+}
