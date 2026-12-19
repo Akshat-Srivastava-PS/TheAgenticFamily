@@ -28,14 +28,22 @@ observer: drop events into their world and see how they react.
   house fund toward a bigger home with a garden — full ledger.
 - **Bigger world**: Viv's school, Bob's colleagues, neighbours, relatives, the
   market — recurring named people with evolving relationships.
-- **Continuously generative**: every minute (`BEAT_SECONDS`) the server
-  generates a brand-new scene beat — the family moves purposefully between
-  rooms, talks, argues and makes up in Hindi/English/their own mix, and
-  reacts to god-mode events. Recent lines are passed as do-not-repeat
-  context; if the LLM quota runs out, a varied deterministic generator
-  takes over so the house never freezes or loops. The household clock
-  advances 3 simulated minutes per beat (`SIM_MINUTES_PER_BEAT`) while
-  aging stays exactly one day of life per real day.
+- **Continuous turn-taking, no dead air**: each turn is ONE freshly
+  generated line from the next speaker, reacting to the actual previous
+  line — not a pre-scripted exchange and not a fixed one-minute clock.
+  While one agent speaks, the other two visibly listen (face the speaker,
+  attentive nod) and their listening thoughts update before they answer.
+  The next turn is prefetched while the current line plays, so answers
+  come back-to-back with only natural pauses. `BEAT_SECONDS` (default 40)
+  is the cap between turns, not the interval. Recent lines are passed as
+  do-not-repeat context. Quota honesty: at this cadence the Cloudflare
+  free tier (10,000 neurons/day) covers roughly 5–6 hours of LLM turns a
+  day; after that — or if the configured model errors and fallbacks fail —
+  a varied deterministic generator continues at the same cadence so the
+  house never freezes or repeats. `/health` reports `lastBeatSource` and
+  a sanitized `lastLlmError` so you can see which brain is talking. The
+  household clock advances `SIM_MINUTES_PER_BEAT` simulated minutes per
+  real minute while aging stays exactly one day of life per real day.
 - **God mode**: queue events (a surprise visit, a job offer, weather…) and
   watch the next beat react to them.
 - **Session recording** (downloadable video) and **stream mode** (16:9 / 9:16,
