@@ -50,8 +50,23 @@ observer: drop events into their world and see how they react.
   a sanitized `lastLlmError` so you can see which brain is talking. The
   household clock advances `SIM_MINUTES_PER_BEAT` simulated minutes per
   real minute while aging stays exactly one day of life per real day.
-- **God mode**: queue events (a surprise visit, a job offer, weather…) and
-  watch the next beat react to them.
+- **God mode event arcs**: drop an event (a surprise visit, rain + power
+  cut, a festival, a puppy, illness, job/money news…) and it becomes an
+  ACTIVE WORLD EVENT — banner and surroundings change within seconds
+  (visitor figure with name label, rain, candlelit power cut,
+  decorations, pet/prop, sick agent in bed), economy/needs/plans adapt,
+  and conversation stays anchored to it through arrival → adapting →
+  resolving phases until it settles or you end it from the panel.
+  Events stack; a **whisper** is a multi-turn nudge to a chosen agent.
+  Mock fallback turns are event-aware too, so god mode survives quota
+  exhaustion, and LLM turns that ignore an active event are replaced.
+- **Text/voice sync**: a line's bubble/caption appears exactly when its
+  audio starts, stays for the audio's actual duration, and the next
+  line follows only after audio ends + a natural pause. Server cadence
+  accounts for generation + synthesis + audio duration; a client more
+  than 6 turns behind resyncs to the newest lines instead of playing
+  a stale queue. Voice status (off/starting/on/blocked) is always
+  visible in the scene.
 - **Session recording** (downloadable video) and **stream mode** (16:9 / 9:16,
   LIVE badge, translated captions) for a 24/7 YouTube stream — see `stream/`.
 - **Runs offline with no API keys** in deterministic mock mode; plug in any

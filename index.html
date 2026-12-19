@@ -34,6 +34,16 @@
         <input id="event-input" placeholder="Drop an event… e.g. Dadi visits for a week" />
         <button id="event-send">Send event</button>
         <div id="queued"></div>
+        <div id="active-events"></div>
+        <h2 style="margin-top:1rem">Whisper to…</h2>
+        <select id="whisper-agent">
+          <option value="viv">Viv</option>
+          <option value="bob">Bob</option>
+          <option value="mike">Mike</option>
+        </select>
+        <input id="whisper-input" placeholder="A thought that keeps returning…" />
+        <button id="whisper-send">Whisper</button>
+        <div id="whisper-state"></div>
       </section>
       <p class="note">Viv, Bob and Mike are simulated learning agents — not conscious. Mike ages in real time: one simulated day = one day of his life.</p>
     </aside>
