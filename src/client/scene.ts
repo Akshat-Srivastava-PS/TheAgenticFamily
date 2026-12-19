@@ -69,7 +69,7 @@ export class Dollhouse {
   private wanderAt = new Map<AgentId, number>();
   private rooms = new Map<AgentId, Room>();
   private speaking: AgentId | null = null;
-  private listener: AgentId | null = null;
+  private listeners: AgentId[] = [];
   private rain: THREE.Points | null = null;
   private clock = new THREE.Clock();
 
@@ -187,14 +187,19 @@ export class Dollhouse {
     void t;
   }
 
-  /** Mark who is speaking (gestures + faces listener); null clears. */
-  setSpeaking(id: AgentId | null, listener: AgentId | null = null): void {
+  /**
+   * Mark who is speaking; everyone else LISTENS: they stop wandering,
+   * turn to face the speaker, and nod attentively until their turn.
+   * Null clears (idle wandering resumes).
+   */
+  setSpeaking(id: AgentId | null, listeners: AgentId[] = []): void {
     this.speaking = id;
-    this.listener = listener;
+    this.listeners = listeners.filter((l) => l !== id);
     if (id) {
-      // Speaker steps toward the listener / room centre so the scene reads.
+      // Speaker steps toward the nearest listener / room centre.
       const anchor = this.anchors.get(id)!;
-      const dest = listener && listener !== id
+      const listener = this.listeners[0];
+      const dest = listener
         ? this.chars.get(listener)!.position.clone().lerp(anchor, 0.45)
         : anchor.clone();
       dest.y = 0.1;
@@ -220,7 +225,7 @@ export class Dollhouse {
       const target = this.targets.get(id)!;
       const anchor = this.anchors.get(id)!;
       // Idle life: wander to a new spot in the room every few seconds.
-      if (id !== this.speaking && time >= (this.wanderAt.get(id) ?? 0)) {
+      if (!this.speaking && time >= (this.wanderAt.get(id) ?? 0)) {
         const spread = this.rooms.get(id) === 'outside' ? 2.2 : 1.35;
         target.set(
           anchor.x + (Math.random() * 2 - 1) * spread,
@@ -243,13 +248,26 @@ export class Dollhouse {
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
         group.rotation.y += diff * Math.min(1, dt * 8);
-      } else if (id === this.speaking && this.listener && this.listener !== id) {
-        const lp = this.chars.get(this.listener)!.position;
+      } else if (this.speaking && id !== this.speaking) {
+        // Listening: face the speaker.
+        const sp = this.chars.get(this.speaking)!.position;
+        const want = Math.atan2(sp.x - group.position.x, sp.z - group.position.z);
+        let diff = want - group.rotation.y;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        group.rotation.y += diff * Math.min(1, dt * 6);
+      } else if (id === this.speaking && this.listeners.length) {
+        const lp = this.chars.get(this.listeners[0])!.position;
         group.rotation.y = Math.atan2(lp.x - group.position.x, lp.z - group.position.z);
       } else {
         group.rotation.y += Math.sin(time * 0.7 + group.position.x) * dt * 0.25;
       }
       const talking = id === this.speaking;
+      const listening = !!this.speaking && !talking;
+      // Attentive nod while listening; upright otherwise.
+      group.rotation.x = listening && !moving
+        ? Math.max(0, Math.sin(time * 2.2 + group.position.x)) * 0.09
+        : 0;
       group.position.y = 0.1
         + (moving ? Math.abs(Math.sin(time * 10)) * 0.09 : Math.sin(time * 1.9 + group.position.x * 2) * 0.025)
         + (talking ? Math.abs(Math.sin(time * 6)) * 0.05 : 0);
@@ -259,6 +277,10 @@ export class Dollhouse {
         if (talking) {
           armL.rotation.z = 2.4 + Math.sin(time * 7) * 0.45;
           armR.rotation.z = -2.4 - Math.cos(time * 7) * 0.45;
+        } else if (listening && !moving) {
+          // Still, attentive pose — hands quiet while someone else speaks.
+          armL.rotation.z = 0.28;
+          armR.rotation.z = -0.28;
         } else if (moving) {
           armL.rotation.z = Math.sin(time * 10) * 0.55;
           armR.rotation.z = -Math.sin(time * 10) * 0.55;

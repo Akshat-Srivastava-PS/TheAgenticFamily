@@ -1,3 +1,4 @@
+import { linePlaybackSeconds } from '../engine/playback.js';
 import type { AgentId, FamilyState, Utterance } from '../engine/types.js';
 import { Dollhouse } from './scene.js';
 import { speak, toggleVoices, voicesEnabled } from './voices.js';
@@ -35,15 +36,18 @@ function escapeHtml(text: string): string {
 }
 
 // ---- Living playback queue --------------------------------------------------
-// The server generates a NEW beat about every minute. We poll for state,
-// append only utterances we have never seen to the queue, and play each new
-// line exactly once (bubble + caption + voice if enabled). Old lines are
-// never replayed: when the queue empties the family idles, thinks, and
-// wanders until the next beat arrives.
+// Continuous turn-taking: the server prefetches each agent's next fresh
+// line while the current one plays. We poll frequently, append only
+// utterances we have never seen, and play each new line exactly once
+// (bubble + caption + voice), back-to-back with a natural short pause.
+// While one speaks, the other two visibly listen (scene orientation) and
+// the next speaker's listening thought shows in the thought bubble.
+// Old lines are never replayed.
 const seen = new Set<string>();
 const queue: Utterance[] = [];
 let currentLine: Utterance | null = null;
 let lineUntil = 0;
+let gapUntil = 0;
 let thoughtIndex = 0;
 let thoughtUntil = 0;
 let firstRender = true;
@@ -68,7 +72,7 @@ function ingest(s: FamilyState): void {
     // On load, play only the freshest beat (or last few lines) once —
     // not the whole history.
     const fresh = lines.filter((u) => u.beat !== undefined && u.beat === s.beatCount);
-    const toPlay = fresh.length ? fresh : lines.slice(-3);
+    const toPlay = fresh.length ? fresh.slice(-1) : lines.slice(-1);
     const playKeys = new Set(toPlay.map(lineKey));
     for (const u of lines) {
       seen.add(lineKey(u));
@@ -84,16 +88,23 @@ function ingest(s: FamilyState): void {
     queue.push(u);
   }
   // If a tab was asleep for a long while, skip ahead instead of marathoning.
-  if (queue.length > 24) queue.splice(0, queue.length - 24);
+  if (queue.length > 18) queue.splice(0, queue.length - 18);
 }
 
 function showLine(u: Utterance): void {
   currentLine = u;
   const speaker = u.speaker === 'world' ? null : u.speaker;
-  const listener = speaker
-    ? AGENTS.find((a) => a !== speaker && state.agents[a].room === state.agents[speaker].room) ?? null
-    : null;
-  house.setSpeaking(speaker, listener);
+  const listeners = speaker ? AGENTS.filter((a) => a !== speaker) : [];
+  house.setSpeaking(speaker, listeners);
+  // The next speaker's listening thought, reflecting on what they hear.
+  if (speaker) {
+    const next = AGENTS[(AGENTS.indexOf(speaker) + 1) % AGENTS.length];
+    thoughtIndex = AGENTS.indexOf(next);
+    thoughtUntil = performance.now() + 60_000; // held while this line plays
+    const a = state.agents[next];
+    thoughtBubble.innerHTML = `💭 <b>${escapeHtml(a.name)}</b> ${escapeHtml(a.thought)}`;
+    thoughtBubble.hidden = false;
+  }
   if (speaker) {
     speechBubble.innerHTML = `<b>${escapeHtml(state.agents[speaker].name)}</b> ${escapeHtml(u.original)}` +
       (u.translation && u.translation !== u.original ? `<small>${escapeHtml(u.translation)}</small>` : '');
@@ -107,8 +118,7 @@ function showLine(u: Utterance): void {
     el.classList.toggle('active', (el as HTMLElement).dataset.key === lineKey(u));
   });
   if (speaker && voicesEnabled()) speak(speaker, u.original, state.agents.mike.ageYears);
-  const words = u.original.split(/\s+/).length;
-  lineUntil = performance.now() + Math.min(7000, Math.max(3000, 1600 + words * 420));
+  lineUntil = performance.now() + linePlaybackSeconds(u) * 1000;
 }
 
 function playbackTick(now: number): void {
@@ -124,11 +134,12 @@ function playbackTick(now: number): void {
   const thinker = AGENTS[thoughtIndex];
   placeBubble(thoughtBubble, thinker, currentLine?.speaker === thinker ? 118 : 64);
 
-  if (now >= lineUntil) {
+  if (now >= lineUntil && now >= gapUntil) {
     const next = queue.shift();
     if (next) {
       showLine(next);
     } else if (currentLine) {
+      gapUntil = now + 900; // natural pause between turns
       // Caught up: no replay. Idle movement + thoughts until the next beat.
       currentLine = null;
       speechBubble.hidden = true;
@@ -164,7 +175,7 @@ function render(): void {
   ingest(state);
   const mike = state.agents.mike;
   $('clock').textContent =
-    `Day ${state.day} · ${String(state.hour).padStart(2, '0')}:${String(state.minute ?? 0).padStart(2, '0')} · ${state.weather} · ` +
+    `Day ${state.day} · ${String(state.hour).padStart(2, '0')}:${String(Math.floor(state.minute ?? 0)).padStart(2, '0')} · ${state.weather} · ` +
     `Mike is ${mike.ageYears.toFixed(2)} years old · warmth ${Math.round(state.warmth)} · tension ${Math.round(state.tension)}` +
     (state.lastTopic ? ` · ${state.lastTopic}` : '');
   $('thoughts').innerHTML = Object.values(state.agents).map((a) => `
@@ -253,5 +264,5 @@ $('record').onclick = async () => {
 };
 
 void refresh();
-// Poll for new beats (server generates ~every 60s); only new lines queue.
-setInterval(() => void refresh(), 10_000);
+// Poll for prefetched turns; only new lines queue, played once each.
+setInterval(() => void refresh(), 5_000);
