@@ -14,7 +14,10 @@ export interface LlmProvider {
   name: string;
   /** Sanitized description of the most recent failure, or null. */
   lastError?: string | null;
-  complete(system: string, user: string, opts?: { maxTokens?: number }): Promise<string | null>;
+  complete(
+    system: string, user: string,
+    opts?: { maxTokens?: number; temperature?: number },
+  ): Promise<string | null>;
 }
 
 const mockProvider: LlmProvider = {
@@ -87,7 +90,9 @@ function openAiCompatible(): LlmProvider | null {
           method: 'POST',
           headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
           body: JSON.stringify({
-            model, temperature: 0.95, max_tokens: opts?.maxTokens ?? 400,
+            model, temperature: opts?.temperature ?? 0.95,
+            frequency_penalty: 0.6, presence_penalty: 0.6,
+            max_tokens: opts?.maxTokens ?? 400,
             messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
           }),
           signal: AbortSignal.timeout(25_000),
@@ -151,7 +156,11 @@ export function createCloudflareProvider(
                   { role: 'user', content: user },
                 ],
                 max_tokens: opts?.maxTokens ?? 400,
-                temperature: 0.9,
+                // Variety sampling: hotter + repetition penalty so the
+                // small model stops circling the same words/topic.
+                temperature: opts?.temperature ?? 0.95,
+                top_p: 0.95,
+                repetition_penalty: 1.15,
               }),
               signal: AbortSignal.timeout(25_000),
             },

@@ -72,6 +72,28 @@ export interface ActiveWhisper {
   turnsLeft: number;
 }
 
+/** Conversation arc: current topic, how long it has lived, recent topics. */
+export interface ConversationState {
+  topic: string | null;
+  turnsOnTopic: number;
+  topicStartedBeat: number;
+  recentTopics: string[];
+}
+
+/** Why LLM turns get rejected — counters exposed via /health. */
+export interface LlmStats {
+  attempts: number;
+  successes: number;
+  retries: number;
+  parseFailures: number;
+  repeatRejections: number;
+  semanticRejections: number;
+  eventAnchorRejections: number;
+  topicPivotRejections: number;
+  providerFailures: number;
+  mockFallbacks: number;
+}
+
 export interface Economy {
   balance: number; savingsGoal: number; savedForHouse: number;
   monthly: { vivSalary: number; bobSalary: number; rent: number; bills: number; groceries: number; schoolFees: number };
@@ -93,5 +115,9 @@ export interface FamilyState {
   /** Recently resolved arcs (kept for UI, memories, persistent props). */
   eventHistory?: WorldEvent[];
   whisperState?: ActiveWhisper | null;
+  /** Topic arc for anti-repetition / pivot logic. */
+  conversation?: ConversationState;
+  /** LLM acceptance/rejection counters (health visibility). */
+  llmStats?: LlmStats;
   today: Utterance[];
 }

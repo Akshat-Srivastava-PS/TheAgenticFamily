@@ -1,15 +1,9 @@
 /**
  * Speech text preparation, shared by server synthesis and client fallback.
  *
- * The family speaks Hindi / Hinglish / English. Neural Hindi voices
- * (Edge hi-IN-Swara/Madhur, Piper hi_IN) pronounce Devanagari correctly
- * but mangle Roman Hinglish ("dabba-nagar" read as English). So Roman
- * Hinglish lines are transliterated to Devanagari before synthesis:
- * a common-word dictionary first (irregular schwa deletion, family
- * vocabulary), then a rule-based Roman->Devanagari transliterator.
- * Pure-English lines keep Latin script and use Indian-English voices.
- * English loanwords inside Hinglish stay Latin — Hindi neural voices
- * pronounce those naturally.
+ * The family speaks pure English (Indian-English accent). The
+ * transliteration helpers below are retained harmless/unused for
+ * legacy text; voicePlan always plans English synthesis.
  */
 import type { AgentId } from './types.js';
 
@@ -229,10 +223,21 @@ export interface VoicePlan {
 }
 
 /**
- * Per-character voice plan. Viv: warm adult woman (Swara / Piper
- * priyamvada). Bob: adult man (Madhur / Piper rohan). Mike: child —
- * female base voice pitch-lifted, lift shrinking as he ages so his
- * voice matures with him (full lift at 2, none by ~13).
+ * Per-character voice plan — pure English, Indian-English accent.
+ * Viv: en-IN-NeerjaNeural (warm adult woman). Bob: en-IN-PrabhatNeural
+ * (adult man). Mike: Neerja pitch-lifted, lift shrinking as he ages so
+ * his voice matures with him (full lift at 2, none by ~13).
+ *
+ * Why Edge en-IN over Kokoro-82M / Cloudflare Aura: Neerja/Prabhat are
+ * true neural voices with the accent this family would actually have,
+ * free with no key, ~1.3s synthesis verified live, and server-side so
+ * audio is capturable for recording/streaming. Kokoro sounds great in
+ * English but means a ~90MB browser download + per-line phone CPU
+ * inference (or a model Render's free 512MB cannot host), has no en-IN
+ * or child voice. Aura is excellent but burns 1,364–2,727 neurons per
+ * 1k chars from the same 10k/day free pool the LLM turns need — voices
+ * would starve conversation within hours. Piper English voices remain
+ * the offline fallback.
  */
 export function voicePlan(
   speaker: AgentId,
@@ -240,8 +245,8 @@ export function voicePlan(
   mikeAgeYears = 2,
   mood = '',
 ): VoicePlan {
-  const language = detectSpeechLanguage(text);
-  const spokenText = language === 'hi' ? transliterateHinglish(text) : text;
+  const language: SpeechLanguage = 'en';
+  const spokenText = text;
   const excited = /excit|joy|happy|play|laugh|tantrum|angry|upset/i.test(mood);
   const calm = /calm|sleep|tired|sad|quiet/i.test(mood);
   const moodRate = excited ? 6 : calm ? -6 : 0;
@@ -250,33 +255,30 @@ export function voicePlan(
   if (speaker === 'viv') {
     return {
       language, spokenText,
-      edgeVoice: language === 'hi' ? 'hi-IN-SwaraNeural' : 'en-IN-NeerjaNeural',
+      edgeVoice: 'en-IN-NeerjaNeural',
       pitchHz: 2 + moodPitch, ratePct: -2 + moodRate,
       piperVoice: 'female', lengthScale: 1.05, playbackRate: 1,
-      synthPitch: 1.1, synthRate: 0.98,
-      synthLang: language === 'hi' ? 'hi-IN' : 'en-IN',
+      synthPitch: 1.1, synthRate: 0.98, synthLang: 'en-IN',
     };
   }
   if (speaker === 'bob') {
     return {
       language, spokenText,
-      edgeVoice: language === 'hi' ? 'hi-IN-MadhurNeural' : 'en-IN-PrabhatNeural',
+      edgeVoice: 'en-IN-PrabhatNeural',
       pitchHz: -4 + moodPitch, ratePct: 0 + moodRate,
       piperVoice: 'male', lengthScale: 1.0, playbackRate: 1,
-      synthPitch: 0.85, synthRate: 1.0,
-      synthLang: language === 'hi' ? 'hi-IN' : 'en-IN',
+      synthPitch: 0.85, synthRate: 1.0, synthLang: 'en-IN',
     };
   }
-  // Mike: childlike without caricature.
+  // Mike: childlike without caricature, maturing with age.
   const ageLift = Math.max(0, Math.min(1, (13 - mikeAgeYears) / 11));
   return {
     language, spokenText,
-    edgeVoice: language === 'hi' ? 'hi-IN-SwaraNeural' : 'en-IN-NeerjaNeural',
+    edgeVoice: 'en-IN-NeerjaNeural',
     pitchHz: Math.round(48 * ageLift) + moodPitch,
     ratePct: 4 + moodRate,
     piperVoice: 'female', lengthScale: 0.92,
     playbackRate: 1 + 0.28 * ageLift,
-    synthPitch: 1 + 0.9 * ageLift, synthRate: 0.95,
-    synthLang: language === 'hi' ? 'hi-IN' : 'en-IN',
+    synthPitch: 1 + 0.9 * ageLift, synthRate: 0.95, synthLang: 'en-IN',
   };
 }

@@ -1,4 +1,5 @@
 import type { AgentId, EventKind, FamilyState, Room, WorldEvent } from './types.js';
+import { assessLine, type RecentLine } from './variety.js';
 
 /**
  * Event-aware mock turns: when the LLM quota is out, god mode must not
@@ -6,72 +7,73 @@ import type { AgentId, EventKind, FamilyState, Room, WorldEvent } from './types.
  * event arc — its phase, its practical adaptations (meals, bedding,
  * rooms, money), and the family's friction/affection about it — without
  * repeating: template × rotating detail gives dozens of unique lines
- * per kind before any reuse.
+ * per kind before any reuse. All lines are pure English; the
+ * translation field mirrors the original.
  */
 
-type LinePair = [string, string]; // original, translation
+type LinePair = [string, string]; // original, translation (identical: English)
 type SpeakerLines = Record<AgentId, LinePair[]>;
 
 const DETAILS: Record<EventKind, string[]> = {
-  visitor: ['chai ki tray', 'extra bistar', 'subah ka nashta', 'bathroom ki line', 'Mike ki kahani', 'purani photo album', 'garam khana', 'sofa wala kona'],
-  weather: ['khidki par boondein', 'geele kapde', 'pakode ki khushboo', 'chhata wala kona', 'bijli ki chamak', 'garam chai', 'band khidkiyan', 'tana-tan awaaz'],
-  power: ['mombatti ki roshni', 'band pankha', 'fridge ka darwaza', 'phone ki battery', 'andhere mein kahani', 'inverter ki awaaz', 'garam kamra', 'torch wala khel'],
-  festival: ['mithai ka dabba', 'rang-birangi sajawat', 'diye ki roshni', 'naye kapde', 'photo wala pal', 'dhol ki thaap', 'mehndi ka rang', 'aarti ki thali'],
-  pet: ['chhota bowl', 'ghanti wala collar', 'sofa ke neeche', 'khelne wali ball', 'subah ki sair', 'naram bistar', 'poochh ki hilna', 'khana khane ki awaaz'],
-  object: ['naya kona', 'dabbe ki packing', 'pehla istemal', 'safai ka kapda', 'Mike ke haath', 'photo wala angle', 'garam chai ke saath', 'sabki raay'],
-  illness: ['garam soup', 'thermometer', 'dawai ka time', 'naram kambal', 'shaant kamra', 'paani ki bottle', 'doctor ki salaah', 'aaram wala din'],
-  money: ['budget wali diary', 'house fund', 'gullak ke sikke', 'mahine ka hisaab', 'sabzi ki list', 'bijli ka bill', 'bachat wala plan', 'chai par hisaab'],
-  job: ['offer wali khabar', 'office ki timing', 'team ki badhai', 'nayi zimmedari', 'salary ka hisaab', 'ghar ka plan', 'celebration wali chai', 'kal ki taiyaari'],
-  generic: ['naya plan', 'badli hui dincharya', 'sabki raay', 'ghar ka mahaul', 'kal ka sochna', 'chai par baat', 'Mike ke sawaal', 'chhoti si jeet'],
+  visitor: ['the tea tray', 'the extra bedding', 'the morning breakfast', 'the bathroom queue', "Mike's story", 'the old photo album', 'the hot food', 'the sofa corner'],
+  weather: ['the raindrops on the window', 'the wet clothes', 'the smell of fritters', 'the umbrella corner', 'the flash of lightning', 'the hot tea', 'the closed windows', 'the drumming rain sound'],
+  power: ['the candlelight', 'the still fan', 'the fridge door', 'the phone battery', 'the story in the dark', 'the inverter hum', 'the warm room', 'the torch game'],
+  festival: ['the box of sweets', 'the colourful decorations', 'the lamp light', 'the new clothes', 'the photo moment', 'the drumbeat', 'the henna colour', 'the prayer tray'],
+  pet: ['the small bowl', 'the bell collar', 'the spot under the sofa', 'the play ball', 'the morning walk', 'the soft bed', 'the wagging tail', 'the sound of eating'],
+  object: ['the new corner', 'the box packing', 'the first use', 'the cleaning cloth', "Mike's hands", 'the photo angle', 'the cup of hot tea', "everyone's opinion"],
+  illness: ['the hot soup', 'the thermometer', 'the medicine time', 'the soft blanket', 'the quiet room', 'the water bottle', "the doctor's advice", 'the restful day'],
+  money: ['the budget diary', 'the house fund', 'the coins in the piggy bank', "the month's accounts", 'the grocery list', 'the electricity bill', 'the savings plan', 'the accounts over tea'],
+  job: ['the offer news', 'the office timing', "the team's congratulations", 'the new responsibility', 'the salary maths', 'the home plan', 'the celebration tea', "tomorrow's preparation"],
+  generic: ['the new plan', 'the changed routine', "everyone's opinion", 'the mood at home', 'thinking about tomorrow', 'the chat over tea', "Mike's questions", 'the small win'],
 };
 
 const LINES: Record<EventKind, SpeakerLines> = {
   visitor: {
     viv: [
-      ['{name} ke liye {detail} ready hai, ab ghar mehman-nawaz lag raha hai.', '{detail} is ready for {name}; the house feels hospitable now.'],
-      ['{name} aaye hain toh khana bhi khaas hoga — {detail} pehle sambhal loon.', 'With {name} here food will be special too — let me sort {detail} first.'],
-      ['Sone ka intezaam {name} ke hisaab se badalna padega, {detail} wahan rakho.', 'Sleeping arrangements must bend for {name}; put {detail} there.'],
-      ['{name} ko Mike ki dincharya bata di hai, ab {detail} ki baari.', 'I told {name} Mike\'s routine; now {detail}.'],
+      ['{detail} is ready for {name}; the house feels welcoming now.', '{detail} is ready for {name}; the house feels welcoming now.'],
+      ['With {name} here, the food will be special too — let me sort out {detail} first.', 'With {name} here, the food will be special too — let me sort out {detail} first.'],
+      ['Sleeping arrangements will have to bend for {name}; put {detail} over there.', 'Sleeping arrangements will have to bend for {name}; put {detail} over there.'],
+      ["I have told {name} about Mike's routine; now it is time for {detail}.", "I have told {name} about Mike's routine; now it is time for {detail}."],
     ],
     bob: [
       ['{name} gets the good seat, I get {detail} duty. Fair trade.', '{name} gets the good seat, I get {detail} duty. Fair trade.'],
       ['With {name} in the house, my desk corner is officially {detail} headquarters.', 'With {name} in the house, my desk corner is officially {detail} headquarters.'],
-      ['{name}, aap bas aaram karo — {detail} aur chai meri zimmedari.', '{name}, you just rest — {detail} and chai are my responsibility.'],
+      ['{name}, you just rest — {detail} and tea are my responsibility.', '{name}, you just rest — {detail} and tea are my responsibility.'],
       ['Guest mode: {detail} sorted, stories loading, Mike already performing for {name}.', 'Guest mode: {detail} sorted, stories loading, Mike already performing for {name}.'],
     ],
     mike: [
-      ['{name}! Mera loket dekho, {detail} bhi!', '{name}! Look at my rocket, and {detail} too!'],
-      ['{name} paas baithna hai, {detail} wala khel khelenge!', 'I want to sit near {name}; we will play the {detail} game!'],
-      ['Mama, {name} ko {detail} dikhao na!', 'Mama, show {name} the {detail}!'],
-      ['{name} mera dost, {detail} mera wala!', '{name} is my friend, {detail} is mine!'],
+      ['{name}! Look at my rocket, and {detail} too!', '{name}! Look at my rocket, and {detail} too!'],
+      ['I want to sit near {name}; we will play the game with {detail}!', 'I want to sit near {name}; we will play the game with {detail}!'],
+      ['Mama, show {name} {detail}!', 'Mama, show {name} {detail}!'],
+      ['{name} is my friend, and {detail} is mine!', '{name} is my friend, and {detail} is mine!'],
     ],
   },
   weather: {
     viv: [
-      ['Baarish ne plan badal diya — {detail} sambhalo, bahar ka kaam kal.', 'Rain changed the plan — handle {detail}, outside work tomorrow.'],
-      ['Khidki band, {detail} andar, ab ghar hi duniya hai aaj.', 'Windows shut, {detail} inside; home is the world today.'],
-      ['Is baarish mein {detail} aur garam khana — bas yahi ilaaj hai.', 'In this rain, {detail} and hot food — that is the cure.'],
-      ['Mike ko baarish se door rakho, {detail} par nazar rakho.', 'Keep Mike away from the rain, watch {detail}.'],
+      ['The rain has changed the plan — handle {detail}, and outside work can wait until tomorrow.', 'The rain has changed the plan — handle {detail}, and outside work can wait until tomorrow.'],
+      ['Windows shut, {detail} inside; home is our whole world today.', 'Windows shut, {detail} inside; home is our whole world today.'],
+      ['In this rain, {detail} and hot food — that is the cure.', 'In this rain, {detail} and hot food — that is the cure.'],
+      ['Keep Mike away from the rain, and keep an eye on {detail}.', 'Keep Mike away from the rain, and keep an eye on {detail}.'],
     ],
     bob: [
       ['Rain check on everything: {detail} is the new itinerary.', 'Rain check on everything: {detail} is the new itinerary.'],
-      ['Market run cancelled by baarish; {detail} and indoor heroics instead.', 'Market run cancelled by rain; {detail} and indoor heroics instead.'],
+      ['Market run cancelled by the rain; {detail} and indoor heroics instead.', 'Market run cancelled by the rain; {detail} and indoor heroics instead.'],
       ['Listen to that rain — {detail} makes it a concert.', 'Listen to that rain — {detail} makes it a concert.'],
-      ['Garden is a swimming pool now. {detail} duty is mine.', 'Garden is a swimming pool now. {detail} duty is mine.'],
+      ['The garden is a swimming pool now. {detail} duty is mine.', 'The garden is a swimming pool now. {detail} duty is mine.'],
     ],
     mike: [
-      ['Tana-tan baarish! {detail} dekho!', 'Tana-tan rain! Look at {detail}!'],
-      ['Mama, baarish mein bheegna hai, {detail} pakdo!', 'Mama, I want to get wet in the rain, hold {detail}!'],
-      ['Bijli chamki! {detail} paas aao!', 'Lightning flashed! Come near {detail}!'],
-      ['Baarish wala gaana, {detail} wala taal!', 'Rain song, {detail} rhythm!'],
+      ['Drumming rain! Look at {detail}!', 'Drumming rain! Look at {detail}!'],
+      ['Mama, I want to get wet in the rain, hold {detail}!', 'Mama, I want to get wet in the rain, hold {detail}!'],
+      ['Lightning flashed! Come near {detail}!', 'Lightning flashed! Come near {detail}!'],
+      ['A rain song, with {detail} for the rhythm!', 'A rain song, with {detail} for the rhythm!'],
     ],
   },
   power: {
     viv: [
-      ['Bijli gayi hai toh {detail} hi sahara hai, sab ek kamre mein raho.', 'With power gone, {detail} is our support; everyone stay in one room.'],
-      ['Fridge mat kholo baar-baar, {detail} sambhal ke rakho.', 'Do not open the fridge again and again; keep {detail} safe.'],
-      ['Andhere mein khana jaldi kha lo, {detail} paas rakho.', 'Eat early in the dark, keep {detail} close.'],
-      ['Mike ko andhere se dar lag raha hai, {detail} se khel banao.', 'Mike is scared of the dark; make a game of {detail}.'],
+      ['With the power gone, {detail} is our support; everyone stay in one room.', 'With the power gone, {detail} is our support; everyone stay in one room.'],
+      ['Do not keep opening the fridge; keep {detail} safe.', 'Do not keep opening the fridge; keep {detail} safe.'],
+      ['Eat early in the dark, and keep {detail} close.', 'Eat early in the dark, and keep {detail} close.'],
+      ['Mike is scared of the dark; make a game out of {detail}.', 'Mike is scared of the dark; make a game out of {detail}.'],
     ],
     bob: [
       ['Power cut diaries: {detail}, no fan, full family council.', 'Power cut diaries: {detail}, no fan, full family council.'],
@@ -80,38 +82,38 @@ const LINES: Record<EventKind, SpeakerLines> = {
       ['No screens, no fan — {detail} and stories it is.', 'No screens, no fan — {detail} and stories it is.'],
     ],
     mike: [
-      ['Andhera! Mama, {detail} jalao!', 'Dark! Mama, light {detail}!'],
-      ['Bijli kahan gayi? {detail} dekho, chamak raha hai!', 'Where did the light go? Look at {detail}, it is shining!'],
-      ['Papa, andhere mein {detail} wala khel!', 'Papa, the {detail} game in the dark!'],
-      ['Mombatti phoonk nahi marunga, {detail} mera dost hai.', 'I will not blow the candle; {detail} is my friend.'],
+      ['Dark! Mama, light {detail}!', 'Dark! Mama, light {detail}!'],
+      ['Where did the light go? Look at {detail}, it is shining!', 'Where did the light go? Look at {detail}, it is shining!'],
+      ['Papa, the game with {detail} in the dark!', 'Papa, the game with {detail} in the dark!'],
+      ['I will not blow out the candle; {detail} is my friend.', 'I will not blow out the candle; {detail} is my friend.'],
     ],
   },
   festival: {
     viv: [
-      ['Tyohar hai toh {detail} pehle, baaki kaam baad mein.', 'It is a festival, so {detail} first, other work later.'],
-      ['Sajawat ho gayi, ab {detail} ki baari — ghar chamak raha hai.', 'Decorations done, now {detail} — the house is glowing.'],
-      ['{detail} sabke liye rakha hai, Mike ko pehle chhota hissa.', '{detail} is kept for everyone; Mike gets a small share first.'],
-      ['Is tyohar par {detail} hamari nayi parampara banegi.', 'This festival, {detail} will become our new tradition.'],
+      ['It is a festival, so {detail} first and the other work later.', 'It is a festival, so {detail} first and the other work later.'],
+      ['Decorations done, now {detail} — the house is glowing.', 'Decorations done, now {detail} — the house is glowing.'],
+      ['{detail} is kept for everyone; Mike gets a small share first.', '{detail} is kept for everyone; Mike gets a small share first.'],
+      ['This festival, {detail} will become our new tradition.', 'This festival, {detail} will become our new tradition.'],
     ],
     bob: [
-      ['Festival mode: {detail} sorted, camera ready, mithai guarded.', 'Festival mode: {detail} sorted, camera ready, sweets guarded.'],
-      ['Budget ne tyohar ko salaam kiya, {detail} ne dil jeet liya.', 'The budget saluted the festival; {detail} won hearts.'],
-      ['{detail} ke saath photo toh banti hai, Mike smile karo.', 'A photo with {detail} is a must; Mike, smile.'],
+      ['Festival mode: {detail} sorted, camera ready, sweets guarded.', 'Festival mode: {detail} sorted, camera ready, sweets guarded.'],
+      ['The budget saluted the festival; {detail} won hearts.', 'The budget saluted the festival; {detail} won hearts.'],
+      ['A photo with {detail} is a must; Mike, smile.', 'A photo with {detail} is a must; Mike, smile.'],
       ['Lights, {detail}, and my legendary dance — in that order.', 'Lights, {detail}, and my legendary dance — in that order.'],
     ],
     mike: [
-      ['Tyohar! {detail} mera wala!', 'Festival! {detail} is mine!'],
-      ['Mama, {detail} chamak raha hai, nachna hai!', 'Mama, {detail} is shining, I want to dance!'],
-      ['Mithai aur {detail}, dono chahiye!', 'Sweets and {detail}, I want both!'],
-      ['Papa, {detail} upar lagao, loket jaisa!', 'Papa, put {detail} up high, like the rocket!'],
+      ['Festival! {detail} is mine!', 'Festival! {detail} is mine!'],
+      ['Mama, {detail} is shining, I want to dance!', 'Mama, {detail} is shining, I want to dance!'],
+      ['Sweets and {detail}, I want both!', 'Sweets and {detail}, I want both!'],
+      ['Papa, put {detail} up high, like the rocket!', 'Papa, put {detail} up high, like the rocket!'],
     ],
   },
   pet: {
     viv: [
-      ['{prop} ka khana time par, {detail} uski jagah par — niyam ban rahe hain.', '{prop}\'s food on time, {detail} in its place — rules are forming.'],
-      ['{prop} ne ghar ko apna maan liya, {detail} ke paas sota hai.', '{prop} has claimed the house; sleeps near {detail}.'],
-      ['Mike aur {prop} ki dosti mein {detail} beech mein aata hai.', 'Between Mike and {prop}\'s friendship, {detail} keeps coming.'],
-      ['Safai ka naya routine: {prop} ke baad {detail}.', 'New cleaning routine: after {prop}, {detail}.'],
+      ["{prop}'s food on time, {detail} in its place — the rules are forming.", "{prop}'s food on time, {detail} in its place — the rules are forming."],
+      ['{prop} has claimed the house; it sleeps near {detail}.', '{prop} has claimed the house; it sleeps near {detail}.'],
+      ["Between Mike and {prop}'s friendship, {detail} keeps getting in the way.", "Between Mike and {prop}'s friendship, {detail} keeps getting in the way."],
+      ['New cleaning routine: after {prop}, {detail}.', 'New cleaning routine: after {prop}, {detail}.'],
     ],
     bob: [
       ['{prop} update: {detail} conquered, sofa negotiations ongoing.', '{prop} update: {detail} conquered, sofa negotiations ongoing.'],
@@ -120,98 +122,98 @@ const LINES: Record<EventKind, SpeakerLines> = {
       ['{prop} looked at {detail} like it pays rent here.', '{prop} looked at {detail} like it pays rent here.'],
     ],
     mike: [
-      ['Mera {prop}! {detail} bhi mera!', 'My {prop}! {detail} is mine too!'],
-      ['{prop} ko {detail} dikhao, woh has raha hai!', 'Show {prop} the {detail}, it is laughing!'],
-      ['Mama, {prop} ko khana do, {detail} mein do!', 'Mama, feed {prop}, in {detail}!'],
-      ['{prop} dost, loket dost, {detail} dost!', '{prop} friend, rocket friend, {detail} friend!'],
+      ['My {prop}! {detail} is mine too!', 'My {prop}! {detail} is mine too!'],
+      ['Show {prop} {detail}, it is laughing!', 'Show {prop} {detail}, it is laughing!'],
+      ['Mama, feed {prop} in {detail}!', 'Mama, feed {prop} in {detail}!'],
+      ['{prop} friend, rocket friend, {detail} friend!', '{prop} friend, rocket friend, {detail} friend!'],
     ],
   },
   object: {
     viv: [
-      ['Naya {prop} aa gaya, {detail} uske hisaab se badalna padega.', 'The new {prop} is here; {detail} must adjust around it.'],
-      ['{prop} ka kona tay ho gaya, ab {detail} wahan nahi jayega.', 'The {prop}\'s corner is decided; {detail} will not go there now.'],
-      ['{prop} dekh ke ghar thoda naya lag raha hai, {detail} bhi chamak raha hai.', 'Seeing the {prop}, home feels new; {detail} is shining too.'],
-      ['{prop} ki safai ka niyam: {detail} ke saath hafte mein ek baar.', 'Cleaning rule for the {prop}: once a week with {detail}.'],
+      ['The new {prop} is here; {detail} will have to adjust around it.', 'The new {prop} is here; {detail} will have to adjust around it.'],
+      ["The {prop}'s corner is decided; {detail} will not go there now.", "The {prop}'s corner is decided; {detail} will not go there now."],
+      ['Seeing the {prop}, home feels new; {detail} is shining too.', 'Seeing the {prop}, home feels new; {detail} is shining too.'],
+      ['Cleaning rule for the {prop}: once a week, along with {detail}.', 'Cleaning rule for the {prop}: once a week, along with {detail}.'],
     ],
     bob: [
       ['{prop} assembled, {detail} survived, manual ignored successfully.', '{prop} assembled, {detail} survived, manual ignored successfully.'],
       ['New {prop}, new opinions — {detail} has the strongest one.', 'New {prop}, new opinions — {detail} has the strongest one.'],
-      ['{prop} ka pehla test {detail} ke saath pass ho gaya.', 'The {prop}\'s first test with {detail} passed.'],
-      ['We bought a {prop}; Mike bought {detail} rights.', 'We bought a {prop}; Mike bought {detail} rights.'],
+      ["The {prop}'s first test with {detail} passed.", "The {prop}'s first test with {detail} passed."],
+      ['We bought a {prop}; Mike bought the rights to {detail}.', 'We bought a {prop}; Mike bought the rights to {detail}.'],
     ],
     mike: [
-      ['Naya {prop}! {detail} paas rakho!', 'New {prop}! Keep {detail} near!'],
-      ['Mama, {prop} chhoona hai, {detail} bhi!', 'Mama, I want to touch the {prop}, and {detail} too!'],
-      ['{prop} mera wala, {detail} bhi mera wala!', '{prop} is mine, {detail} is also mine!'],
-      ['Papa, {prop} upar? {detail} neeche?', 'Papa, {prop} up? {detail} down?'],
+      ['New {prop}! Keep {detail} near!', 'New {prop}! Keep {detail} near!'],
+      ['Mama, I want to touch the {prop}, and {detail} too!', 'Mama, I want to touch the {prop}, and {detail} too!'],
+      ['{prop} is mine, {detail} is also mine!', '{prop} is mine, {detail} is also mine!'],
+      ['Papa, {prop} up? {detail} down?', 'Papa, {prop} up? {detail} down?'],
     ],
   },
   illness: {
     viv: [
-      ['{sick} ko aaram chahiye, {detail} time par milega.', '{sick} needs rest; {detail} will arrive on time.'],
-      ['Bukhar mein {detail} hi ilaaj hai, baaki sab ruk sakta hai.', 'In fever, {detail} is the cure; everything else can wait.'],
-      ['{sick} ki neend kharab mat karo, {detail} dheere se rakho.', 'Do not disturb {sick}\'s sleep; place {detail} gently.'],
-      ['Doctor ne kaha hai {detail} aur aaram — hum wahi karenge.', 'The doctor said {detail} and rest — that is what we will do.'],
+      ['{sick} needs rest; {detail} will arrive on time.', '{sick} needs rest; {detail} will arrive on time.'],
+      ['With a fever, {detail} is the cure; everything else can wait.', 'With a fever, {detail} is the cure; everything else can wait.'],
+      ["Do not disturb {sick}'s sleep; put {detail} down gently.", "Do not disturb {sick}'s sleep; put {detail} down gently."],
+      ['The doctor said {detail} and rest — that is what we will do.', 'The doctor said {detail} and rest — that is what we will do.'],
     ],
     bob: [
       ['Care roster active: {detail} duty mine, worry duty shared for {sick}.', 'Care roster active: {detail} duty mine, worry duty shared for {sick}.'],
-      ['{sick} ke liye {detail} ready, ghar shaant, phone silent.', '{detail} ready for {sick}, house quiet, phone silent.'],
-      ['I will handle chores; {sick} handles recovering, {detail} assists.', 'I will handle chores; {sick} handles recovering, {detail} assists.'],
+      ['{detail} ready for {sick}, house quiet, phone silent.', '{detail} ready for {sick}, house quiet, phone silent.'],
+      ['I will handle the chores; {sick} handles recovering, {detail} assists.', 'I will handle the chores; {sick} handles recovering, {detail} assists.'],
       ['Thermometer says better; {detail} says keep going gently.', 'Thermometer says better; {detail} says keep going gently.'],
     ],
     mike: [
-      ['{detail} garam hai, phoonk maro!', '{detail} is hot, blow on it!'],
-      ['Mama, {detail} do, phir khelna hai.', 'Mama, give {detail}, then I want to play.'],
-      ['Bimaar wala din, {detail} wala dost.', 'Sick day, {detail} friend.'],
-      ['Papa, {detail} paas rakho, neend aa rahi hai.', 'Papa, keep {detail} near, sleep is coming.'],
+      ['{detail} is hot, blow on it!', '{detail} is hot, blow on it!'],
+      ['Mama, give me {detail}, then I want to play.', 'Mama, give me {detail}, then I want to play.'],
+      ['Sick day, {detail} friend.', 'Sick day, {detail} friend.'],
+      ['Papa, keep {detail} near, sleep is coming.', 'Papa, keep {detail} near, sleep is coming.'],
     ],
   },
   money: {
     viv: [
-      ['Paisa ki khabar ke baad {detail} dobara dekhna padega.', 'After the money news, {detail} must be reviewed again.'],
-      ['Budget badla hai, {detail} usi hisaab se chalega.', 'The budget changed; {detail} will follow it.'],
-      ['{detail} sambhal ke rakho, ye mahina hisaab wala hai.', 'Keep {detail} carefully; this is an accounting month.'],
-      ['House fund ke liye {detail} mein katauti nahi, samajhdari hogi.', 'For the house fund, {detail} gets wisdom, not cuts.'],
+      ['After the money news, {detail} will have to be reviewed again.', 'After the money news, {detail} will have to be reviewed again.'],
+      ['The budget has changed; {detail} will follow it.', 'The budget has changed; {detail} will follow it.'],
+      ['Keep {detail} carefully; this is an accounting month.', 'Keep {detail} carefully; this is an accounting month.'],
+      ['For the house fund, {detail} gets wisdom, not cuts.', 'For the house fund, {detail} gets wisdom, not cuts.'],
     ],
     bob: [
       ['Money news absorbed: {detail} updated, panic declined.', 'Money news absorbed: {detail} updated, panic declined.'],
       ['{detail} says we adapt; the garden house still believes in us.', '{detail} says we adapt; the garden house still believes in us.'],
-      ['New rule after this khabar: {detail} pehle, shauk baad mein.', 'New rule after this news: {detail} first, treats later.'],
+      ['New rule after this news: {detail} first, treats later.', 'New rule after this news: {detail} first, treats later.'],
       ['Balance changed, plan changed, {detail} witnessed everything.', 'Balance changed, plan changed, {detail} witnessed everything.'],
     ],
     mike: [
-      ['Gullak mein sikka, {detail} mein sikka!', 'Coin in the piggy bank, coin in {detail}!'],
-      ['Mama, paisa matlab {detail}?', 'Mama, money means {detail}?'],
-      ['Papa, {detail} bada wala hai?', 'Papa, is {detail} the big one?'],
-      ['Bachat bachat, {detail} bachat!', 'Saving saving, {detail} saving!'],
+      ['Coin in the piggy bank, coin in {detail}!', 'Coin in the piggy bank, coin in {detail}!'],
+      ['Mama, does money mean {detail}?', 'Mama, does money mean {detail}?'],
+      ['Papa, is {detail} the big one?', 'Papa, is {detail} the big one?'],
+      ['Saving, saving, {detail} saving!', 'Saving, saving, {detail} saving!'],
     ],
   },
   job: {
     viv: [
-      ['Kaam ki khabar ke baad {detail} hamara naya naksha hai.', 'After the work news, {detail} is our new map.'],
-      ['{detail} tay ho jaye toh ghar ka routine bhi tay hoga.', 'Once {detail} is settled, the home routine will settle too.'],
-      ['Is khabar par {detail} ke saath chai banti hai.', 'This news deserves chai with {detail}.'],
-      ['Mike ko bhi batao, {detail} uske liye bhi bada hai.', 'Tell Mike too; {detail} is big for him as well.'],
+      ['After the work news, {detail} is our new map.', 'After the work news, {detail} is our new map.'],
+      ['Once {detail} is settled, the home routine will settle too.', 'Once {detail} is settled, the home routine will settle too.'],
+      ['This news deserves tea with {detail}.', 'This news deserves tea with {detail}.'],
+      ['Tell Mike too; {detail} is big for him as well.', 'Tell Mike too; {detail} is big for him as well.'],
     ],
     bob: [
       ['Work news, home edition: {detail} is step one.', 'Work news, home edition: {detail} is step one.'],
       ['{detail} sorted, then we celebrate like responsible adults. Mostly.', '{detail} sorted, then we celebrate like responsible adults. Mostly.'],
       ['New chapter, same team — {detail} gets a front-row seat.', 'New chapter, same team — {detail} gets a front-row seat.'],
-      ['Office badlega, ghar ka {detail} nahi badlega.', 'Office will change; home\'s {detail} will not.'],
+      ["The office will change; home's {detail} will not.", "The office will change; home's {detail} will not."],
     ],
     mike: [
-      ['Papa ka kaam, {detail} ka khel!', 'Papa\'s work, {detail} game!'],
-      ['Mama, {detail} bada wala hai?', 'Mama, is {detail} the big one?'],
-      ['Khushi wala din, {detail} wala din!', 'Happy day, {detail} day!'],
-      ['{detail} dekho, sab has rahe hain!', 'Look at {detail}, everyone is laughing!'],
+      ["Papa's work, {detail} game!", "Papa's work, {detail} game!"],
+      ['Mama, is {detail} the big one?', 'Mama, is {detail} the big one?'],
+      ['Happy day, {detail} day!', 'Happy day, {detail} day!'],
+      ['Look at {detail}, everyone is laughing!', 'Look at {detail}, everyone is laughing!'],
     ],
   },
   generic: {
     viv: [
-      ['"{desc}" — iske hisaab se {detail} badalna padega.', '"{desc}" — {detail} must adjust around it.'],
-      ['Jo hua hai, uske baad {detail} pehle sambhalna hai.', 'After what happened, {detail} comes first.'],
-      ['Ghar is nayi baat ko {detail} se samajh raha hai.', 'The house is understanding this new thing through {detail}.'],
-      ['Plan badla hai, par {detail} hamara sahara hai.', 'The plan changed, but {detail} is our support.'],
+      ['"{desc}" — {detail} will have to adjust around it.', '"{desc}" — {detail} will have to adjust around it.'],
+      ['After what happened, {detail} comes first.', 'After what happened, {detail} comes first.'],
+      ['The house is making sense of this new thing through {detail}.', 'The house is making sense of this new thing through {detail}.'],
+      ['The plan has changed, but {detail} is our support.', 'The plan has changed, but {detail} is our support.'],
     ],
     bob: [
       ['New situation, new plan: {detail} first, jokes second.', 'New situation, new plan: {detail} first, jokes second.'],
@@ -220,22 +222,22 @@ const LINES: Record<EventKind, SpeakerLines> = {
       ['We bend, we do not break — {detail} is proof.', 'We bend, we do not break — {detail} is proof.'],
     ],
     mike: [
-      ['Kya hua? {detail} dekho!', 'What happened? Look at {detail}!'],
-      ['Mama, {detail} wala khel khelenge ab?', 'Mama, will we play the {detail} game now?'],
-      ['Bada wala din, {detail} wala din!', 'Big day, {detail} day!'],
-      ['Papa, {detail} paas aao, sab yahin hain.', 'Papa, come near {detail}, everyone is here.'],
+      ['What happened? Look at {detail}!', 'What happened? Look at {detail}!'],
+      ['Mama, will we play the game with {detail} now?', 'Mama, will we play the game with {detail} now?'],
+      ['Big day, {detail} day!', 'Big day, {detail} day!'],
+      ['Papa, come near {detail}, everyone is here.', 'Papa, come near {detail}, everyone is here.'],
     ],
   },
 };
 
 const PHASE_FLAVOUR: Record<string, LinePair[]> = {
   arrival: [
-    ['Ye toh achanak hua — ', 'This happened suddenly — '],
-    ['Suno suno, ', 'Listen listen, '],
+    ['This happened suddenly — ', 'This happened suddenly — '],
+    ['Listen, listen, ', 'Listen, listen, '],
   ],
   resolving: [
-    ['Ab sab sambhal raha hai. ', 'Now everything is settling. '],
-    ['Dheere dheere normal ho raha hai. ', 'Slowly it is becoming normal. '],
+    ['Now everything is settling. ', 'Now everything is settling. '],
+    ['Slowly it is becoming normal. ', 'Slowly it is becoming normal. '],
   ],
 };
 
@@ -300,8 +302,48 @@ const ROOM_ROTATIONS: Record<EventKind, Record<AgentId, Room>[]> = {
   ],
 };
 
+/**
+ * Combinatorial angle lines: long arcs (a week-long visit = hundreds of
+ * turns) exhaust 4 templates × 8 details and start circling. These
+ * per-speaker angles (meals, rest, stories, walks, photos, routine,
+ * budget, gratitude…) multiply the pool so semantic selection always
+ * has a genuinely fresh candidate.
+ */
+const ANGLES: Record<AgentId, string[]> = {
+  viv: [
+    'With {anchor} in our day, let us plan tomorrow around {detail} so nobody is rushed.',
+    'I keep noticing how {detail} changes the mood while {anchor} lasts.',
+    'A small routine helps during {anchor}: {detail} first, then everything else.',
+    'Whoever handles {detail} today gets the evening off — {anchor} is work enough.',
+    'I want one quiet minute with {detail} before {anchor} runs away with the day.',
+    'Let us write down what worked about {detail} during {anchor}, for next time.',
+    'Mike learns so much watching {detail} while {anchor} unfolds.',
+    'If {detail} goes well today, {anchor} will feel easier.',
+  ],
+  bob: [
+    'New plan for {anchor}: I take {detail}, you two take the sofa.',
+    'Honestly, {detail} is running this house during {anchor}.',
+    'Let me photograph {detail} before {anchor} changes it again.',
+    'Small win report on {anchor}: {detail} is finally under control.',
+    'What if {detail} becomes our ritual whenever {anchor} happens?',
+    'I owe someone a thank-you for {detail} in the middle of {anchor}. Probably you, Viv.',
+    'Mike, when you are older, {anchor} stories about {detail} are coming.',
+    'Budget, mood, energy — {anchor} touches all three through {detail}.',
+  ],
+  mike: [
+    'Mama, {detail} is my favourite while {anchor} is here!',
+    'Papa, can {detail} come to the park after {anchor}?',
+    'I counted {detail} during {anchor}. One, two, many!',
+    'Shh, {detail} is sleeping through {anchor}. Wake up soon!',
+    'My rocket flies over {detail} and {anchor}. Zoom!',
+    'I will draw {anchor} and {detail} with the red crayon.',
+    'Who is hiding near {detail}? {anchor} cannot hide from me!',
+    'Yay for {anchor}! Clap clap for {detail}!',
+  ],
+};
+
 export function eventMockTurn(
-  state: FamilyState, ev: WorldEvent, speaker: AgentId, recentOriginals: string[],
+  state: FamilyState, ev: WorldEvent, speaker: AgentId, recentOriginals: (string | RecentLine)[],
 ): EventMockTurn {
   const details = DETAILS[ev.kind];
   const templates = LINES[ev.kind][speaker];
@@ -311,20 +353,48 @@ export function eventMockTurn(
     .replaceAll('{prop}', ev.propLabel ?? 'pet')
     .replaceAll('{sick}', sickName)
     .replaceAll('{desc}', ev.description)
+    .replaceAll('{anchor}', ev.visitorName ?? ev.propLabel
+      ?? (ev.kind === 'weather' ? 'the rain'
+        : ev.kind === 'power' ? 'the power cut'
+        : ev.kind === 'illness' ? 'this sick day'
+        : ev.kind === 'festival' ? 'the festival'
+        : ev.description))
     .replaceAll('{detail}', detail);
 
-  // Template × detail rotation, skipping anything recently said.
-  const recent = new Set(recentOriginals.map((s) => s.toLowerCase()));
-  let chosen: LinePair | null = null;
-  for (let attempt = 0; attempt < templates.length * details.length; attempt++) {
-    const idx = ev.turnsElapsed + attempt;
-    const template = templates[Math.floor(idx / 3) % templates.length];
-    const detail = details[idx % details.length];
-    const pair: LinePair = [fill(template[0], detail), fill(template[1], detail)];
-    if (!recent.has(pair[0].toLowerCase())) { chosen = pair; break; }
+  // Candidate pool: kind templates × details PLUS combinatorial
+  // angles × details. Pick the candidate least similar to recent
+  // lines (semantic selection), rotating the starting point so the
+  // same winner is not picked every cycle. Event keywords are exempt
+  // from saturation — anchoring requires them.
+  const recentLines: RecentLine[] = recentOriginals.map((r) =>
+    typeof r === 'string' ? { speaker: '', original: r } : r);
+  const candidates: LinePair[] = [];
+  for (const template of templates) {
+    for (const detail of details) {
+      candidates.push([fill(template[0], detail), fill(template[1], detail)]);
+    }
   }
-  chosen ??= [fill(templates[0][0], details[ev.turnsElapsed % details.length]),
-    fill(templates[0][1], details[ev.turnsElapsed % details.length])];
+  for (const angle of ANGLES[speaker]) {
+    for (const detail of details) {
+      const line = fill(angle, detail);
+      candidates.push([line, line]);
+    }
+  }
+  let chosen: LinePair | null = null;
+  let bestSimilarity = Infinity;
+  const startAt = (ev.turnsElapsed * 7) % candidates.length;
+  for (let i = 0; i < candidates.length; i++) {
+    const pair = candidates[(startAt + i) % candidates.length];
+    const verdict = assessLine(pair[0], speaker, recentLines, {
+      checkSaturation: false,
+    });
+    if (!verdict.nearDuplicate) { chosen = pair; break; }
+    if (verdict.similarity < bestSimilarity) {
+      bestSimilarity = verdict.similarity;
+      chosen = pair;
+    }
+  }
+  chosen ??= candidates[0];
 
   const flavour = PHASE_FLAVOUR[ev.phase];
   if (flavour && ev.turnsElapsed % 3 === 0) {
@@ -346,7 +416,7 @@ export function eventMockTurn(
   const thoughts: Partial<Record<AgentId, string>> = {
     viv: `Because of ${anchor}: ${detail} needs my attention.`,
     bob: `Adapting around ${anchor} — ${detail} is my department.`,
-    mike: `${anchor}! ${detail} mera wala!`,
+    mike: `${anchor}! ${detail} is mine!`,
   };
   const plans: Partial<Record<AgentId, string>> = {
     viv: `Keep the house running around ${anchor}.`,
@@ -363,7 +433,7 @@ export function eventMockTurn(
       speaker,
       original: chosen[0].slice(0, 240),
       translation: chosen[1].slice(0, 240),
-      language: speaker === 'bob' ? 'English-Hindi' : 'Hindi mix',
+      language: 'English',
     },
     moves, thoughts, plans, moods,
     topic: `${ev.kind}: ${ev.description}`.slice(0, 80),

@@ -6,7 +6,11 @@ import {
 import { eventMockTurn } from './event-lines.js';
 import { getProvider, type LlmProvider } from './llm.js';
 import { pruneMemories, retrieveMemories } from './memory.js';
-import type { AgentId, EventKind, FamilyState, Room, Utterance, WorldEvent } from './types.js';
+import type { AgentId, EventKind, FamilyState, LlmStats, Room, Utterance, WorldEvent } from './types.js';
+import {
+  assessLine, lineSimilarity, recordTopic, topicDirective,
+  type RecentLine, type TopicDirective,
+} from './variety.js';
 
 /**
  * The living loop's heartbeat. Every beat the family perceives its current
@@ -36,6 +40,15 @@ export function ensureStateShape(state: FamilyState): FamilyState {
   state.activeEvents ??= [];
   state.eventHistory ??= [];
   state.whisperState ??= null;
+  state.conversation ??= {
+    topic: state.lastTopic ?? null, turnsOnTopic: 0,
+    topicStartedBeat: state.beatCount ?? 0, recentTopics: [],
+  };
+  state.llmStats ??= {
+    attempts: 0, successes: 0, retries: 0, parseFailures: 0,
+    repeatRejections: 0, semanticRejections: 0, eventAnchorRejections: 0,
+    topicPivotRejections: 0, providerFailures: 0, mockFallbacks: 0,
+  };
   // Legacy queued events become persistent arcs immediately, so the
   // surroundings change now and the family reacts from the next turn.
   while (state.queuedEvents.length) {
@@ -53,6 +66,27 @@ export function beatRng(seed: number): () => number {
     s = (s * 1664525 + 1013904223) >>> 0;
     return s / 2 ** 32;
   };
+}
+
+const NON_ENGLISH_MARKERS = new Set([
+  'hai', 'hain', 'kya', 'nahi', 'nahin', 'mera', 'meri', 'tum', 'aap', 'karo',
+  'raha', 'rahi', 'gaya', 'gayi', 'khana', 'khaana', 'bhi', 'aur', 'mein',
+  'ka', 'ki', 'ke', 'ko', 'se', 'par', 'wala', 'wali', 'theek', 'achha',
+  'bahut', 'thoda', 'kyun', 'kaise', 'kahan', 'abhi', 'phir', 'bas', 'arre',
+  'suna', 'tumne', 'padega', 'chalo', 'dekho', 'bolna', 'sochna', 'golu',
+  'molu', 'dabba', 'nagar', 'loket', 'khichdi', 'biscuit-wala',
+]);
+/**
+ * Pure-English rule: reject Devanagari and Roman-Hindi marker words.
+ * Proper names (Dadi, Mike, Viv, Bob) and ordinary loanwords in English
+ * use are fine; a line needs two markers (or any Devanagari) to fail,
+ * so one stray name never kills a turn.
+ */
+export function isEnglishLine(text: string): boolean {
+  if (/[\u0900-\u097f]/.test(text)) return false;
+  const words = text.toLowerCase().replace(/[^a-z'\-]+/g, ' ').split(/\s+/);
+  const markers = words.filter((w) => NON_ENGLISH_MARKERS.has(w)).length;
+  return markers < 2;
 }
 
 export function recentUtterances(state: FamilyState, limit = 16): Utterance[] {
@@ -97,172 +131,172 @@ interface SceneDef {
   lines: { speaker: AgentId; original: string; translation: string; language: string }[][];
 }
 
-const FOODS = ['khichdi', 'aloo paratha', 'dal tadka', 'masala chai', 'poha', 'idli-sambar', 'rajma chawal', 'besan chilla', 'upma', 'paneer bhurji', 'lemon rice', 'sabudana khichdi'];
-const OBJECTS = ['blue cup', 'loket', 'wooden train', 'red ball', 'picture book', 'toy phone', 'crayon box', 'small drum', 'plush elephant', 'bubble wand'];
-const CHORES = ['folding laundry', 'watering the tulsi', 'sorting dabba-nagar', 'wiping the kitchen slab', 'arranging Mike\'s shoes', 'dusting the bookshelf', 'taking out the recycling', 'mending a loose button'];
+const FOODS = ['lentil rice', 'potato flatbread', 'yellow lentils', 'spiced tea', 'flattened rice', 'rice cakes with lentil soup', 'kidney beans and rice', 'chickpea pancakes', 'semolina porridge', 'cottage-cheese scramble', 'lemon rice', 'sago porridge'];
+const OBJECTS = ['blue cup', 'toy rocket', 'wooden train', 'red ball', 'picture book', 'toy phone', 'crayon box', 'small drum', 'plush elephant', 'bubble wand'];
+const CHORES = ['folding laundry', 'watering the basil plant', 'sorting Box City', 'wiping the kitchen counter', 'arranging Mike\'s shoes', 'dusting the bookshelf', 'taking out the recycling', 'mending a loose button'];
 const WORK = ['a stubborn frontend bug', 'the design review', 'a flaky test suite', 'tomorrow\'s standup notes', 'a deploy checklist', 'that accessibility audit'];
-const SCHOOL = ['painting day', 'the rhyme assembly', 'a new student settling in', 'the staff-room chai rota', 'report-card week', 'the library corner'];
-const MONEY = ['the grocery bill', 'the house fund', 'the electricity bill', 'Mike\'s school fees', 'a cheaper sabzi mandi run', 'the garden-house deposit'];
-const PLACES = ['the park', 'the market', 'the sea', 'Nani\'s house', 'the library', 'the metro ride to the zoo'];
+const SCHOOL = ['painting day', 'the rhyme assembly', 'a new student settling in', 'the staff-room tea rota', 'report-card week', 'the library corner'];
+const MONEY = ['the grocery bill', 'the house fund', 'the electricity bill', 'Mike\'s school fees', 'a cheaper market run', 'the garden-house deposit'];
+const PLACES = ['the park', 'the market', 'the sea', 'Grandma\'s house', 'the library', 'the metro ride to the zoo'];
 
-const L = (speaker: AgentId, original: string, translation = original, language = 'English') =>
-  ({ speaker, original, translation, language });
+const L = (speaker: AgentId, original: string) =>
+  ({ speaker, original, translation: original, language: 'English' });
 
 const SCENES: SceneDef[] = [
   {
     topic: 'cooking together', tone: 'warm', periods: ['morning', 'day', 'evening'],
     rooms: [{ viv: 'kitchen', bob: 'kitchen', mike: 'kitchen' }, { viv: 'kitchen', bob: 'living', mike: 'kitchen' }],
-    thoughts: { viv: ['{food} will fix the mood of this house.', 'Cooking with an audience of two critics.'], bob: ['Smells like a good decision in here.', 'I should chop something before I am assigned something.'], mike: ['Mama khana. Pet mein chuha.'] },
+    thoughts: { viv: ['{food} will fix the mood of this house.', 'Cooking with an audience of two critics.'], bob: ['Smells like a good decision in here.', 'I should chop something before I am assigned something.'], mike: ['Mama is cooking. My tummy is rumbling.'] },
     plans: { viv: ['Finish {food}, then sit together.'], bob: ['Help in the kitchen, no laptop.'], mike: ['Taste. Blow. Taste again.'] },
     moods: { viv: ['focused, softening'], bob: ['helpful'], mike: ['hungry-proud'] },
     lines: [
-      [L('viv', '{food} ban raha hai, koi table lagayega?', '{food} is cooking — will someone set the table?', 'Hindi mix'), L('bob', 'Table duty accepted. Mike, spoons are your department.'), L('mike', 'Spoon! Bada spoon mera!', 'Spoon! The big spoon is mine!', 'Hindi mix')],
-      [L('bob', 'That {food} smell should be illegal before dinner.'), L('viv', 'Taste karke batao, namak theek hai?', 'Taste and tell me, is the salt right?', 'Hindi mix'), L('mike', 'Yummy yummy, aur do!', 'Yummy yummy, give more!', 'Hindi mix')],
-      [L('viv', 'Mike, garam hai, phoonk maro pehle.', 'Mike, it is hot, blow on it first.', 'Hindi mix'), L('mike', 'Phoo phoo… ab thanda!', 'Blow blow… now it is cool!', 'Hindi mix'), L('bob', 'Chef Mike approves. Five stars, no notes.')],
+      [L('viv', '{food} is cooking — will someone set the table?'), L('bob', 'Table duty accepted. Mike, spoons are your department.'), L('mike', 'Spoon! The big spoon is mine!')],
+      [L('bob', 'That {food} smell should be illegal before dinner.'), L('viv', 'Taste it and tell me — is the salt right?'), L('mike', 'Yummy, yummy! More, please!')],
+      [L('viv', 'Mike, it is hot. Blow on it first.'), L('mike', 'Blow, blow… now it is cool!'), L('bob', 'Chef Mike approves. Five stars, no notes.')],
     ],
   },
   {
     topic: 'Mike at play', tone: 'playful', periods: ['morning', 'day', 'evening'],
     rooms: [{ viv: 'living', bob: 'living', mike: 'living' }, { viv: 'garden', bob: 'garden', mike: 'garden' }, { viv: 'kids', bob: 'kids', mike: 'kids' }],
-    thoughts: { viv: ['His whole world fits in one {object}.'], bob: ['Floor-wrestling champion, undefeated at home.'], mike: ['{object} mera dost hai.'] },
-    plans: { viv: ['Watch, then join for five minutes.'], bob: ['Play first, phone later.'], mike: ['Khelo khelo, phir khelo.'] },
+    thoughts: { viv: ['His whole world fits in one {object}.'], bob: ['Floor-wrestling champion, undefeated at home.'], mike: ['The {object} is my friend.'] },
+    plans: { viv: ['Watch, then join for five minutes.'], bob: ['Play first, phone later.'], mike: ['Play, play, then play again.'] },
     moods: { viv: ['amused'], bob: ['playful'], mike: ['delighted'] },
     lines: [
-      [L('mike', 'Papa, {object} dekho, kitna bada!', 'Papa, look at the {object}, how big!', 'Hindi mix'), L('bob', 'Huge. Bigger than my Monday meetings.'), L('viv', 'Golu-molu, Papa ko bhi chance do.', 'Golu-molu, give Papa a turn too.', 'Hindi mix')],
-      [L('bob', 'And the {object} wins the championship again!'), L('mike', 'Main jeeta! Mama, main jeeta!', 'I won! Mama, I won!', 'Hindi mix'), L('viv', 'Champion ko paani pilao pehle.', 'Give the champion some water first.', 'Hindi mix')],
-      [L('viv', '{object} ko ghar bhi chahiye hoga, hai na?', 'The {object} will need a house too, right?', 'Hindi mix'), L('mike', 'Chhota ghar, mera ghar!', 'Small house, my house!', 'Hindi mix'), L('bob', 'Garden included, obviously. He has standards.')],
+      [L('mike', 'Papa, look at the {object}! How big!'), L('bob', 'Huge. Bigger than my Monday meetings.'), L('viv', 'Give Papa a turn too, sweetheart.')],
+      [L('bob', 'And the {object} wins the championship again!'), L('mike', 'I won! Mama, I won!'), L('viv', 'Give the champion some water first.')],
+      [L('viv', 'The {object} will need a house too, right?'), L('mike', 'Small house! My house!'), L('bob', 'Garden included, obviously. He has standards.')],
     ],
   },
   {
     topic: 'work and school', tone: 'busy', periods: ['morning', 'day'],
     rooms: [{ viv: 'outside', bob: 'living', mike: 'kids' }, { viv: 'living', bob: 'bedroom', mike: 'living' }, { viv: 'kitchen', bob: 'living', mike: 'kids' }],
-    thoughts: { viv: ['{school} is sitting in my head rent-free.'], bob: ['{work} — one more try, then chai.'], mike: ['Papa laptop, Mama bag. Main khelta.'] },
-    plans: { viv: ['Prepare for {school}.'], bob: ['Close {work} before evening.'], mike: ['Blocks ka tower, phir girao.'] },
+    thoughts: { viv: ['{school} is sitting in my head rent-free.'], bob: ['{work} — one more try, then tea.'], mike: ['Papa has his laptop, Mama has her bag. I play.'] },
+    plans: { viv: ['Prepare for {school}.'], bob: ['Close {work} before evening.'], mike: ['Build a block tower, then knock it down.'] },
     moods: { viv: ['organised, tired'], bob: ['concentrating'], mike: ['busy'] },
     lines: [
-      [L('viv', 'Kal {school} hai, bag ready karna padega.', 'Tomorrow is {school}, I must ready my bag.', 'Hindi mix'), L('bob', 'And I am wrestling {work}. We are a very glamorous couple.'), L('mike', 'Mama bag, Papa laptop, Mike tower!')],
-      [L('bob', '{work} finally behaves. Screenshot it for history.'), L('viv', 'History baad mein, pehle Mike ka nashta.', 'History later, Mike\'s snack first.', 'Hindi mix'), L('mike', 'Nashta! Biscuit wala nashta?', 'Snack! The biscuit kind of snack?', 'Hindi mix')],
-      [L('viv', 'School se {school} ki taiyaari chal rahi hai.', 'At school, preparations for {school} are on.', 'Hindi mix'), L('bob', 'Trade you: my {work} for your {school}.'), L('viv', 'Deal pakki? Phir tum assembly sambhalo.', 'Deal? Then you handle the assembly.', 'Hindi mix')],
+      [L('viv', 'Tomorrow is {school}. I must get my bag ready.'), L('bob', 'And I am wrestling {work}. We are a very glamorous couple.'), L('mike', 'Mama bag, Papa laptop, Mike tower!')],
+      [L('bob', '{work} finally behaves. Screenshot it for history.'), L('viv', 'History later. Mike\'s snack first.'), L('mike', 'Snack! The biscuit kind of snack?')],
+      [L('viv', 'At school, preparations for {school} are in full swing.'), L('bob', 'Trade you: my {work} for your {school}.'), L('viv', 'Deal? Then you handle the assembly.')],
     ],
   },
   {
     topic: 'household chores', tone: 'calm', periods: ['morning', 'day', 'evening'],
     rooms: [{ viv: 'living', bob: 'living', mike: 'living' }, { viv: 'kitchen', bob: 'garden', mike: 'garden' }, { viv: 'bedroom', bob: 'bedroom', mike: 'kids' }],
-    thoughts: { viv: ['{chore} — small order, calmer head.'], bob: ['If I finish {chore}, evening is ours.'], mike: ['Main bhi help! Chhoti help.'] },
-    plans: { viv: ['Finish {chore} together.'], bob: ['{chore}, then story time.'], mike: ['Help, phir biscuit.'] },
+    thoughts: { viv: ['{chore} — small order, calmer head.'], bob: ['If I finish {chore}, the evening is ours.'], mike: ['I help too! Small help.'] },
+    plans: { viv: ['Finish {chore} together.'], bob: ['{chore}, then story time.'], mike: ['Help, then a biscuit.'] },
     moods: { viv: ['steady'], bob: ['dutiful'], mike: ['important'] },
     lines: [
-      [L('viv', '{chore} aaj khatam karte hain, kal par nahi.', 'Let us finish {chore} today, not tomorrow.', 'Hindi mix'), L('bob', 'Team Srivastava, reporting for duty.'), L('mike', 'Main bhi! Main bhi duty!', 'Me too! Me too on duty!', 'Hindi mix')],
-      [L('bob', '{chore} done. The house looks 4% more adult.'), L('viv', '4% hi sahi, progress hai.', 'Even 4% is progress.', 'Hindi mix'), L('mike', 'Maine bhi kiya! Dekho!', 'I did it too! Look!', 'Hindi mix')],
-      [L('mike', 'Ye wala main rakhunga!', 'I will keep this one!', 'Hindi mix'), L('viv', 'Theek hai, ye tumhari zimmedari.', 'Okay, this one is your responsibility.', 'Hindi mix'), L('bob', 'Delegation starts early in this house.')],
+      [L('viv', 'Let us finish {chore} today, not tomorrow.'), L('bob', 'Team Srivastava, reporting for duty.'), L('mike', 'Me too! I am on duty too!')],
+      [L('bob', '{chore} done. The house looks four percent more adult.'), L('viv', 'Even four percent is progress.'), L('mike', 'I did it too! Look!')],
+      [L('mike', 'I will keep this one!'), L('viv', 'Okay, that one is your responsibility.'), L('bob', 'Delegation starts early in this house.')],
     ],
   },
   {
     topic: 'money and the house fund', tone: 'calm', periods: ['day', 'evening'],
     rooms: [{ viv: 'living', bob: 'living', mike: 'kids' }, { viv: 'kitchen', bob: 'kitchen', mike: 'living' }],
-    thoughts: { viv: ['{money} — plan, not panic.'], bob: ['House fund at {pct}%. Garden, we are coming.'], mike: ['Paisa matlab biscuit?'] },
-    plans: { viv: ['Review {money} calmly.'], bob: ['Keep the sweep going, no impulse buys.'], mike: ['Gullak mein sikka!'] },
+    thoughts: { viv: ['{money} — plan, not panic.'], bob: ['House fund at {pct}%. Garden, we are coming.'], mike: ['Money means biscuits?'] },
+    plans: { viv: ['Review {money} calmly.'], bob: ['Keep the sweep going, no impulse buys.'], mike: ['Coin in the piggy bank!'] },
     moods: { viv: ['practical'], bob: ['hopeful'], mike: ['curious'] },
     lines: [
-      [L('bob', 'House fund is at {pct}%. Slow, but it only moves one way.'), L('viv', '{money} dekh liya, is month sambhal ke chalenge.', 'I checked {money}; we will be careful this month.', 'Hindi mix'), L('mike', 'Garden wala ghar kab?', 'When is the garden house?', 'Hindi mix')],
-      [L('viv', 'Balance {balance} hai. {money} pehle, baaki baad mein.', 'Balance is {balance}. {money} first, the rest later.', 'Hindi mix'), L('bob', 'Agreed. One treat a week, chosen like royalty.'), L('mike', 'Treat matlab ice-cream?', 'Treat means ice-cream?', 'Hindi mix')],
-      [L('bob', 'If we skip two takeouts, {money} breathes easier.'), L('viv', 'Ghar ka {food} takeout se kam hai kya?', 'Is home {food} any less than takeout?', 'Hindi mix'), L('mike', 'Mama ka khana best!', 'Mama\'s food is best!', 'Hindi mix')],
+      [L('bob', 'House fund is at {pct}%. Slow, but it only moves one way.'), L('viv', 'I checked {money}. We will be careful this month.'), L('mike', 'When do we get the garden house?')],
+      [L('viv', 'Balance is {balance}. {money} first, the rest later.'), L('bob', 'Agreed. One treat a week, chosen like royalty.'), L('mike', 'Treat means ice cream?')],
+      [L('bob', 'If we skip two takeouts, {money} breathes easier.'), L('viv', 'Is home-made {food} any less than takeout?'), L('mike', 'Mama\'s cooking is the best!')],
     ],
   },
   {
     topic: 'a small friction', tone: 'friction', periods: ['day', 'evening'],
     rooms: [{ viv: 'kitchen', bob: 'living', mike: 'living' }, { viv: 'living', bob: 'living', mike: 'kids' }],
-    thoughts: { viv: ['I said it twice already. Twice.'], bob: ['She is right, which is the annoying part.'], mike: ['Mama Papa awaaz tez. Main chup.'] },
-    plans: { viv: ['Say it plainly, once, calmly.'], bob: ['Listen first, fix second, joke last.'], mike: ['{object} pakdo, wait karo.'] },
+    thoughts: { viv: ['I said it twice already. Twice.'], bob: ['She is right, which is the annoying part.'], mike: ['Mama and Papa sound loud. I will be quiet.'] },
+    plans: { viv: ['Say it plainly, once, calmly.'], bob: ['Listen first, fix second, joke last.'], mike: ['Hold the {object} and wait.'] },
     moods: { viv: ['hurt, holding it together'], bob: ['defensive, then sorry'], mike: ['watchful'] },
     lines: [
-      [L('viv', 'Main akeli kyun sambhal rahi hoon sab kuch?', 'Why am I handling everything alone?', 'Hindi mix'), L('bob', 'You are not — okay, today you were. That is on me.'), L('mike', 'Mama, Papa, dost bano na.', 'Mama, Papa, be friends please.', 'Hindi mix')],
-      [L('bob', 'I was in calls, Viv, I did not choose the timing.'), L('viv', 'Timing nahi, priority ki baat hai.', 'It is not timing, it is priority.', 'Hindi mix'), L('bob', '…Fair. Tonight the list is mine, all of it.')],
-      [L('viv', '{chore} phir se mere hisse aaya.', '{chore} landed on me again.', 'Hindi mix'), L('bob', 'Then watch me take it back. Sit. Chai is coming to you.'), L('mike', 'Mama baitho, Papa kaam!', 'Mama sit, Papa works!', 'Hindi mix')],
+      [L('viv', 'Why am I handling everything alone?'), L('bob', 'You are not — okay, today you were. That is on me.'), L('mike', 'Mama, Papa, be friends, please.')],
+      [L('bob', 'I was in calls, Viv. I did not choose the timing.'), L('viv', 'It is not about timing. It is about priority.'), L('bob', '…Fair. Tonight the list is mine, all of it.')],
+      [L('viv', '{chore} landed on me again.'), L('bob', 'Then watch me take it back. Sit. Tea is coming to you.'), L('mike', 'Mama sits, Papa works!')],
     ],
   },
   {
     topic: 'making up', tone: 'makeup', periods: ['day', 'evening'],
     rooms: [{ viv: 'living', bob: 'living', mike: 'living' }, { viv: 'garden', bob: 'garden', mike: 'garden' }],
-    thoughts: { viv: ['He tried. That counts for a lot.'], bob: ['Sorry works better with actions attached.'], mike: ['Ab sab has rahe hain. Achha hai.'] },
+    thoughts: { viv: ['He tried. That counts for a lot.'], bob: ['Sorry works better with actions attached.'], mike: ['Now everyone is laughing. Good.'] },
     plans: { viv: ['Let it go, keep the lesson.'], bob: ['Keep the promise small and kept.'], mike: ['Group hug!'] },
     moods: { viv: ['softening'], bob: ['relieved'], mike: ['happy'] },
     lines: [
-      [L('bob', 'Sorry, Viv. Properly sorry, not meeting-sorry.'), L('viv', 'Theek hai. Agli baar pehle bolna, baad mein sorry.', 'Okay. Next time speak up first, sorry later.', 'Hindi mix'), L('mike', 'Hug time! Teeno hug!', 'Hug time! All three hug!', 'Hindi mix')],
-      [L('viv', 'Chai bana di tumne. Ye wala sorry achha tha.', 'You made chai. This sorry was a good one.', 'Hindi mix'), L('bob', 'Chai is my love language and my apology format.'), L('mike', 'Mera doodh bhi garam!', 'My milk is warm too!', 'Hindi mix')],
-      [L('mike', 'Papa Mama dost phir se!', 'Papa Mama friends again!', 'Hindi mix'), L('viv', 'Haan golu-molu, phir se dost.', 'Yes golu-molu, friends again.', 'Hindi mix'), L('bob', 'Best friends. With a tiny referee.')],
+      [L('bob', 'Sorry, Viv. Properly sorry, not meeting-sorry.'), L('viv', 'Okay. Next time speak up first, sorry later.'), L('mike', 'Hug time! All three hug!')],
+      [L('viv', 'You made tea. This sorry was a good one.'), L('bob', 'Tea is my love language and my apology format.'), L('mike', 'My milk is warm too!')],
+      [L('mike', 'Papa and Mama are friends again!'), L('viv', 'Yes, sweetheart, friends again.'), L('bob', 'Best friends. With a tiny referee.')],
     ],
   },
   {
     topic: 'neighbours and the world outside', tone: 'warm', periods: ['morning', 'day', 'evening'],
     rooms: [{ viv: 'garden', bob: 'living', mike: 'garden' }, { viv: 'outside', bob: 'outside', mike: 'outside' }, { viv: 'living', bob: 'living', mike: 'living' }],
-    thoughts: { viv: ['{person} said something kind today.'], bob: ['Small world, good people in it.'], mike: ['Bahar! Bahar jana hai!'] },
-    plans: { viv: ['Return the kindness soon.'], bob: ['Wave, chat, do not gossip.'], mike: ['Sab ko hello bolunga.'] },
+    thoughts: { viv: ['{person} said something kind today.'], bob: ['Small world, good people in it.'], mike: ['Outside! I want to go outside!'] },
+    plans: { viv: ['Return the kindness soon.'], bob: ['Wave, chat, do not gossip.'], mike: ['Say hello to everyone.'] },
     moods: { viv: ['grateful'], bob: ['sociable'], mike: ['excited'] },
     lines: [
-      [L('viv', '{person} ne aaj phir kuch bheja hai hamare liye.', '{person} sent something for us again today.', 'Hindi mix'), L('bob', 'We owe them a proper thank-you, not a wave.'), L('mike', 'Thank you bolna hai? Main bolunga!', 'We have to say thank you? I will say it!', 'Hindi mix')],
-      [L('bob', 'Ran into {person} — asked about Mike first, us second.'), L('viv', 'Mike is mohalle ka celebrity hai.', 'Mike is the neighbourhood celebrity.', 'Hindi mix'), L('mike', 'Main famous! {object} bhi famous!', 'I am famous! The {object} is famous too!', 'Hindi mix')],
-      [L('mike', 'Bahar chalo, {place} chalo!', 'Let us go out, to {place}!', 'Hindi mix'), L('viv', 'Weekend par pakka, abhi ghar ka kaam.', 'Weekend for sure, house work now.', 'Hindi mix'), L('bob', 'Putting {place} on the family calendar, in pen.')],
+      [L('viv', '{person} sent something for us again today.'), L('bob', 'We owe them a proper thank-you, not a wave.'), L('mike', 'We have to say thank you? I will say it!')],
+      [L('bob', 'Ran into {person} — asked about Mike first, us second.'), L('viv', 'Mike is the neighbourhood celebrity.'), L('mike', 'I am famous! The {object} is famous too!')],
+      [L('mike', 'Let us go out! To {place}!'), L('viv', 'Weekend for sure. House work now.'), L('bob', 'Putting {place} on the family calendar, in pen.')],
     ],
   },
   {
     topic: 'bath and bedtime routine', tone: 'calm', periods: ['evening', 'night'],
     rooms: [{ viv: 'bathroom', bob: 'living', mike: 'bathroom' }, { viv: 'kids', bob: 'kids', mike: 'kids' }],
-    thoughts: { viv: ['Warm water, then story, then sleep. In that order.'], bob: ['Story voices ready. Villain voice loading.'], mike: ['Paani mein khelna hai, sona nahi.'] },
-    plans: { viv: ['Bath, pyjamas, story.'], bob: ['One story, maybe two if bribed with hugs.'], mike: ['Ek aur kahani, bas ek aur.'] },
+    thoughts: { viv: ['Warm water, then story, then sleep. In that order.'], bob: ['Story voices ready. Villain voice loading.'], mike: ['I want to play in the water, not sleep.'] },
+    plans: { viv: ['Bath, pyjamas, story.'], bob: ['One story, maybe two if bribed with hugs.'], mike: ['One more story, just one more.'] },
     moods: { viv: ['gentle'], bob: ['theatrical'], mike: ['sleepy-proud'] },
     lines: [
-      [L('viv', 'Golu-molu, nahane ka time, {object} bhi chalega saath.', 'Golu-molu, bath time, the {object} can come too.', 'Hindi mix'), L('mike', 'Chhap chhap! Paani uchhalna!', 'Splash splash! Throwing water!', 'Hindi mix'), L('bob', 'I am the towel department. Very senior role.')],
-      [L('bob', 'Tonight the {object} goes to the moon. Again.'), L('mike', 'Phir se! Phir se sunao!', 'Again! Tell it again!', 'Hindi mix'), L('viv', 'Ek kahani, phir aankhein band.', 'One story, then eyes closed.', 'Hindi mix')],
-      [L('mike', 'Mama, neend aa rahi hai thodi thodi.', 'Mama, sleep is coming little by little.', 'Hindi mix'), L('viv', 'So jao, main yahin hoon.', 'Sleep, I am right here.', 'Hindi mix'), L('bob', 'Goodnight, champion. Dream in colour.')],
+      [L('viv', 'Bath time, sweetheart. The {object} can come too.'), L('mike', 'Splash, splash! Throwing water!'), L('bob', 'I am the towel department. Very senior role.')],
+      [L('bob', 'Tonight the {object} goes to the moon. Again.'), L('mike', 'Again! Tell it again!'), L('viv', 'One story, then eyes closed.')],
+      [L('mike', 'Mama, sleep is coming little by little.'), L('viv', 'Sleep. I am right here.'), L('bob', 'Goodnight, champion. Dream in colour.')],
     ],
   },
   {
     topic: 'painting corner and dreams', tone: 'warm', periods: ['day', 'evening'],
     rooms: [{ viv: 'living', bob: 'living', mike: 'living' }, { viv: 'garden', bob: 'garden', mike: 'garden' }],
-    thoughts: { viv: ['One painting a week. The corner is mine.'], bob: ['Her studio starts as a corner. Corners grow.'], mike: ['Rang! Laal, peela, hara!'] },
-    plans: { viv: ['Sketch for twenty minutes, guilt-free.'], bob: ['Guard her painting time like a meeting.'], mike: ['Meri painting fridge par!'] },
+    thoughts: { viv: ['One painting a week. The corner is mine.'], bob: ['Her studio starts as a corner. Corners grow.'], mike: ['Colours! Red, yellow, green!'] },
+    plans: { viv: ['Sketch for twenty minutes, guilt-free.'], bob: ['Guard her painting time like a meeting.'], mike: ['My painting goes on the fridge!'] },
     moods: { viv: ['inspired'], bob: ['proud'], mike: ['colourful'] },
     lines: [
-      [L('viv', 'Aaj painting corner mein bees minute, bas.', 'Twenty minutes in the painting corner today, that is all.', 'Hindi mix'), L('bob', 'Guarding the corner. Mike and I are security.'), L('mike', 'Main bhi rang karunga!', 'I will paint too!', 'Hindi mix')],
-      [L('bob', 'That colour you mixed — what do we call it?'), L('viv', 'Shaam wala narangi. Evening orange.', 'Evening orange.', 'Hindi mix'), L('mike', 'Narangi mera favourite!', 'Orange is my favourite!', 'Hindi mix')],
-      [L('mike', 'Mama, meri painting dekho, ghar banaya!', 'Mama, look at my painting, I made a house!', 'Hindi mix'), L('viv', 'Garden bhi hai ismein. Bilkul hamara wala.', 'It even has a garden. Just like ours will be.', 'Hindi mix'), L('bob', 'Fridge gallery, permanent collection.')],
+      [L('viv', 'Twenty minutes in the painting corner today. That is all.'), L('bob', 'Guarding the corner. Mike and I are security.'), L('mike', 'I will paint too!')],
+      [L('bob', 'That colour you mixed — what do we call it?'), L('viv', 'Evening orange.'), L('mike', 'Orange is my favourite!')],
+      [L('mike', 'Mama, look at my painting! I made a house!'), L('viv', 'It even has a garden. Just like ours will be.'), L('bob', 'Fridge gallery, permanent collection.')],
     ],
   },
   {
     topic: 'planning a small outing', tone: 'playful', periods: ['day', 'evening'],
     rooms: [{ viv: 'living', bob: 'living', mike: 'living' }, { viv: 'garden', bob: 'living', mike: 'garden' }],
-    thoughts: { viv: ['{place} would do us all good.'], bob: ['Small trip, big reset.'], mike: ['Ghumi ghumi!'] },
-    plans: { viv: ['Pick a day for {place}.'], bob: ['Snacks list, route, no overplanning.'], mike: ['Bag mein {object} rakho.'] },
+    thoughts: { viv: ['{place} would do us all good.'], bob: ['Small trip, big reset.'], mike: ['Going out, going out!'] },
+    plans: { viv: ['Pick a day for {place}.'], bob: ['Snacks list, route, no overplanning.'], mike: ['Put the {object} in the bag.'] },
     moods: { viv: ['hopeful'], bob: ['planning'], mike: ['bouncy'] },
     lines: [
-      [L('bob', 'What if this weekend is {place}, no phones, only snacks?'), L('viv', 'Phones band, par camera chalega.', 'Phones off, but the camera stays on.', 'Hindi mix'), L('mike', 'Main camera mein smile dunga!', 'I will smile for the camera!', 'Hindi mix')],
-      [L('viv', '{place} ke liye {food} pack karenge.', 'For {place} we will pack {food}.', 'Hindi mix'), L('mike', 'Aur biscuit! Biscuit bhoolna mat!', 'And biscuits! Do not forget biscuits!', 'Hindi mix'), L('bob', 'Biscuits are item one. I have learned.')],
-      [L('mike', 'Kab jayenge? Abhi?', 'When do we go? Now?', 'Hindi mix'), L('viv', 'Saturday, golu-molu. Do neend ke baad.', 'Saturday, golu-molu. After two sleeps.', 'Hindi mix'), L('bob', 'Counting sleeps is our family calendar now.')],
+      [L('bob', 'What if this weekend is {place}, no phones, only snacks?'), L('viv', 'Phones off, but the camera stays on.'), L('mike', 'I will smile for the camera!')],
+      [L('viv', 'For {place} we will pack {food}.'), L('mike', 'And biscuits! Do not forget biscuits!'), L('bob', 'Biscuits are item one. I have learned.')],
+      [L('mike', 'When do we go? Now?'), L('viv', 'Saturday, sweetheart. After two sleeps.'), L('bob', 'Counting sleeps is our family calendar now.')],
     ],
   },
   {
     topic: 'quiet night', tone: 'calm', periods: ['night'],
     rooms: [{ viv: 'bedroom', bob: 'bedroom', mike: 'kids' }, { viv: 'living', bob: 'living', mike: 'kids' }],
-    thoughts: { viv: ['House is quiet. My head finally is too.'], bob: ['Tomorrow, gentler. Note to self.'], mike: ['Neend… loket sapne mein…'] },
-    plans: { viv: ['Sleep, no lists tonight.'], bob: ['Lights out, phone away.'], mike: ['So raha hoon.'] },
+    thoughts: { viv: ['House is quiet. My head finally is too.'], bob: ['Tomorrow, gentler. Note to self.'], mike: ['Sleepy… rocket in my dreams…'] },
+    plans: { viv: ['Sleep, no lists tonight.'], bob: ['Lights out, phone away.'], mike: ['Sleeping now.'] },
     moods: { viv: ['sleepy, content'], bob: ['sleepy'], mike: ['asleep'] },
     lines: [
-      [L('viv', 'Mike so gaya. Ghar kitna shaant lagta hai.', 'Mike is asleep. The house feels so quiet.', 'Hindi mix'), L('bob', 'We did okay today. Not perfect. Okay.'), L('mike', 'Mama… loket…', 'Mama… rocket…', 'Mike-ish')],
-      [L('bob', 'Tea tomorrow is on me. First cup, no debate.'), L('viv', 'Likha gaya. Kal yaad dilana mat bhoolna.', 'Noted. Do not forget to remind yourself tomorrow.', 'Hindi mix'), L('mike', 'Golu… molu…', 'Golu… molu…', 'Mike-ish')],
-      [L('viv', 'Kal {school} hai, jaldi uthna padega.', 'Tomorrow is {school}, I must wake early.', 'Hindi mix'), L('bob', 'Alarm set. I will even pretend to hear it.'), L('viv', 'Pretend nahi, uthna hai tumhe bhi.', 'No pretending, you have to wake too.', 'Hindi mix')],
+      [L('viv', 'Mike is asleep. The house feels so quiet.'), L('bob', 'We did okay today. Not perfect. Okay.'), L('mike', 'Mama… rocket…')],
+      [L('bob', 'Tea tomorrow is on me. First cup, no debate.'), L('viv', 'Noted. Do not forget to remind yourself tomorrow.'), L('mike', 'Sleepy… sleepy…')],
+      [L('viv', 'Tomorrow is {school}. I must wake early.'), L('bob', 'Alarm set. I will even pretend to hear it.'), L('viv', 'No pretending. You have to wake too.')],
     ],
   },
   {
     topic: 'morning rush', tone: 'busy', periods: ['morning'],
     rooms: [{ viv: 'kitchen', bob: 'bedroom', mike: 'kids' }, { viv: 'kitchen', bob: 'kitchen', mike: 'living' }, { viv: 'living', bob: 'living', mike: 'living' }],
-    thoughts: { viv: ['Bag, tiffin, Mike, keys. In that order.'], bob: ['Standup in twenty. Pants first.'], mike: ['Subah ho gayi! Khelo!'] },
-    plans: { viv: ['Out the door on time today.'], bob: ['Mike duty while Viv gets ready.'], mike: ['Nashta, phir khel.'] },
+    thoughts: { viv: ['Bag, lunchbox, Mike, keys. In that order.'], bob: ['Standup in twenty. Trousers first.'], mike: ['Morning is here! Play time!'] },
+    plans: { viv: ['Out the door on time today.'], bob: ['Mike duty while Viv gets ready.'], mike: ['Breakfast, then play.'] },
     moods: { viv: ['brisk'], bob: ['half-awake'], mike: ['wide awake'] },
     lines: [
-      [L('viv', 'Uth jao dono, {food} ready hai!', 'Wake up both of you, {food} is ready!', 'Hindi mix'), L('bob', 'I am up. Vertically unconvinced, but up.'), L('mike', 'Main pehle utha! Main jeeta!', 'I woke first! I won!', 'Hindi mix')],
-      [L('mike', 'Mama, joote ulta pehna hai maine?', 'Mama, did I wear my shoes reversed?', 'Hindi mix'), L('viv', 'Haan, aur style bhi hai ismein.', 'Yes, and it has style too.', 'Hindi mix'), L('bob', 'Fashion week, living room edition.')],
-      [L('bob', 'Tiffin packed, bottle filled, hero status pending.'), L('viv', 'Hero status {chore} ke baad milega.', 'Hero status comes after {chore}.', 'Hindi mix'), L('mike', 'Papa hero, Mama super-hero!', 'Papa hero, Mama super-hero!', 'Hindi mix')],
+      [L('viv', 'Wake up, both of you! {food} is ready!'), L('bob', 'I am up. Vertically unconvinced, but up.'), L('mike', 'I woke up first! I won!')],
+      [L('mike', 'Mama, did I put my shoes on backwards?'), L('viv', 'Yes, and it has style too.'), L('bob', 'Fashion week, living-room edition.')],
+      [L('bob', 'Lunchbox packed, bottle filled, hero status pending.'), L('viv', 'Hero status comes after {chore}.'), L('mike', 'Papa is a hero, Mama is a super-hero!')],
     ],
   },
 ];
@@ -292,13 +326,25 @@ interface BeatDraft {
   newWord?: { word: string; meaning: string; coinedBy: string };
 }
 
-function mockDraft(state: FamilyState, events: string[], whisper: string | null, speaker?: AgentId): BeatDraft {
+function mockDraft(state: FamilyState, events: string[], whisper: string | null, speaker?: AgentId, directive?: TopicDirective): BeatDraft {
   const beat = state.beatCount ?? 0;
   const period = periodOf(state.hour);
-  const recent = new Set(recentUtterances(state, 160).map((u) => norm(u.original)));
-  const pool = SCENES.filter((s) => s.periods.includes(period));
+  const recentLines = recentUtterances(state, 160);
+  const recent = new Set(recentLines.map((u) => norm(u.original)));
+  const recentForVariety: RecentLine[] = recentLines.slice(-12)
+    .map((u) => ({ speaker: u.speaker, original: u.original }));
+  let pool = SCENES.filter((s) => s.periods.includes(period));
+  // Topic arc: a pivoting conversation must leave the old topic's scene
+  // behind; prefer a scene that matches the suggested fresh subject.
+  if (directive?.pivot) {
+    const fresh = pool.filter((sc) => lineSimilarity(sc.topic, directive.currentTopic ?? '') < 0.35);
+    if (fresh.length) pool = fresh;
+    const suggested = pool.filter(
+      (sc) => lineSimilarity(sc.topic, directive.suggestedTopic) >= 0.2);
+    if (suggested.length && beat % 2 === 0) pool = suggested;
+  }
 
-  for (let attempt = 0; attempt < 60; attempt++) {
+  for (let attempt = 0; attempt < 160; attempt++) {
     const r = beatRng(state.day * 100003 + (Math.floor(beat / 3) + attempt * 131) * 977 + state.hour * 31 + 7);
     const pick = <T,>(arr: T[]): T => arr[Math.floor(r() * arr.length)];
     // One scene spans 3 consecutive turns (an exchange), then topics move
@@ -316,19 +362,22 @@ function mockDraft(state: FamilyState, events: string[], whisper: string | null,
     };
     const variant = Math.floor((Math.floor(beat / 3) + attempt) / Math.max(1, pool.length)) % scene.lines.length;
     const lines: BeatDraft['lines'] = scene.lines[(variant + attempt) % scene.lines.length]
-      .map((l) => ({ ...l, original: fill(l.original, slots), translation: fill(l.translation, slots) }));
+      .map((l) => {
+        const original = fill(l.original, slots);
+        return { ...l, original: original.charAt(0).toUpperCase() + original.slice(1), translation: original.charAt(0).toUpperCase() + original.slice(1) };
+      });
 
     if (events.length || whisper) {
       const what = events.join('; ');
       const react: BeatDraft['lines'] = [];
       if (events.length) {
         react.push({ speaker: 'world', original: `⚡ ${what}`, translation: `Event: ${what}`, language: 'world' });
-        react.push(L('viv', `Suna tumne? ${what} — ab plan badalna padega.`, `Did you hear? ${what} — now the plan must change.`, 'Hindi mix'));
+        react.push(L('viv', `Did you hear? ${what} — now the plan must change.`));
         react.push(L('bob', 'Okay. Deep breath. We adapt, we always adapt.'));
-        react.push(L('mike', 'Kya hua? Bada wala kya hua?', 'What happened? The big what happened?', 'Hindi mix'));
+        react.push(L('mike', 'What happened? The big what happened?'));
       }
       if (whisper) {
-        react.push(L('viv', `Ek khayal aa raha hai… ${whisper}`, `A thought keeps coming… ${whisper}`, 'Hindi mix'));
+        react.push(L('viv', `A thought keeps coming to me… ${whisper}`));
         react.push(L('bob', 'That thought has your full attention, I can tell.'));
       }
       lines.unshift(...react);
@@ -337,6 +386,10 @@ function mockDraft(state: FamilyState, events: string[], whisper: string | null,
     // the scene exchange is upcoming turns, not repeats.
     const spokenLine = speaker ? lines.find((l) => l.speaker === speaker) : lines[0];
     if (spokenLine && recent.has(norm(spokenLine.original))) continue;
+    // Semantic anti-repetition: paraphrases and keyword orbits are
+    // rejected too, not just exact repeats.
+    if (spokenLine && speaker
+      && assessLine(spokenLine.original, speaker, recentForVariety).nearDuplicate) continue;
 
     const rooms = scene.rooms[(Math.floor(beat / 3) + attempt) % scene.rooms.length];
     const draft: BeatDraft = {
@@ -354,10 +407,10 @@ function mockDraft(state: FamilyState, events: string[], whisper: string | null,
     // Mike occasionally coins a word — the family dictionary grows.
     if (beat > 0 && beat % 25 === 0) {
       const coinages = [
-        { word: 'ghum-ghum', meaning: 'going out for a wander', coinedBy: 'Mike' },
-        { word: 'bhool-bhool', meaning: 'when Papa forgets something', coinedBy: 'Mike' },
-        { word: 'chipku', meaning: 'a hug that will not end', coinedBy: 'Mike' },
-        { word: 'tana-tan', meaning: 'the sound of rain on the window', coinedBy: 'Mike' },
+        { word: 'zoom-zoom', meaning: 'going out for a wander', coinedBy: 'Mike' },
+        { word: 'oopsie-dad', meaning: 'when Papa forgets something', coinedBy: 'Mike' },
+        { word: 'hug-stuck', meaning: 'a hug that will not end', coinedBy: 'Mike' },
+        { word: 'tap-tap-rain', meaning: 'the sound of rain on the window', coinedBy: 'Mike' },
       ];
       const c = coinages[Math.floor(beat / 25) % coinages.length];
       if (!state.lexicon.some((l) => l.word === c.word)) draft.newWord = c;
@@ -370,7 +423,7 @@ function mockDraft(state: FamilyState, events: string[], whisper: string | null,
     moves: { viv: 'living', bob: 'living', mike: 'living' },
     thoughts: { viv: 'A breath between moments.', bob: 'Present, for once.', mike: 'Sab paas hain.' },
     plans: { viv: 'Sit together a minute.' }, moods: { viv: 'calm', bob: 'calm', mike: 'content' },
-    lines: [L('viv', `Beat ${beat}: bas hum teeno, aur ye shaam.`, `Beat ${beat}: just the three of us, and this evening.`, 'Hindi mix')],
+    lines: [L('viv', `Just the three of us, and this ${period}. That is enough.`)],
     warmthDelta: 1, tensionDelta: -1,
   };
 }
@@ -412,33 +465,95 @@ function pickStrings(v: unknown): Partial<Record<AgentId, string>> {
   return out;
 }
 
+export type TurnRejectReason =
+  | 'ok' | 'unparseable' | 'repeat' | 'semantic-repeat' | 'non-english';
+export interface ParsedTurnResult {
+  turn: ParsedTurn | null;
+  reason: TurnRejectReason;
+  similarity: number;
+}
+
+/** Close unbalanced braces/brackets/strings from a token-cap truncation. */
+export function repairTruncatedJson(text: string): string {
+  const stack: string[] = [];
+  let inString = false;
+  let escaped = false;
+  let stringStart = -1;
+  let stringIsKey = false;
+  let lastSignificant = '';
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') { inString = false; lastSignificant = '"'; }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      stringStart = i;
+      stringIsKey = lastSignificant === '{' || lastSignificant === ',';
+    } else if (ch === '{' || ch === '[') { stack.push(ch); lastSignificant = ch; }
+    else if (ch === '}' || ch === ']') { stack.pop(); lastSignificant = ch; }
+    else if (!/\s/.test(ch)) lastSignificant = ch;
+  }
+  let out = text;
+  if (inString && stringIsKey) {
+    // Truncated mid-key ("tensionDel): drop the partial key entirely.
+    out = text.slice(0, stringStart).replace(/,\s*$/, '');
+  } else if (inString) {
+    out += '"';
+  }
+  out = out.replace(/,\s*$/, '').replace(/:\s*$/, ': null');
+  while (stack.length) out += stack.pop() === '{' ? '}' : ']';
+  return out;
+}
+
 /**
- * Tolerant extraction of one turn from a model reply. Small models wrap
- * JSON in fences/prose, add trailing commas, or get truncated at the token
- * cap — all of those used to silently drop the whole beat to mock. Now:
- * strict parse first, then repaired JSON, then regex salvage of the line
- * itself from a truncated object.
+ * Tolerant extraction of one turn from a model reply, with the rejection
+ * reason reported (health counters + retry feedback depend on it).
+ * Small models wrap JSON in fences/prose, add trailing commas, or get
+ * truncated at the token cap (the live 671–934 char unparseable
+ * replies) — strict parse first, then repaired JSON, then regex salvage
+ * of the line itself. The speaker is always coerced to the rotation's
+ * expected speaker: accepting the model's speaker broke turn-taking
+ * and made one person appear to repeat themselves. Lines must be pure
+ * English and must pass semantic anti-repetition vs recent lines.
  */
-export function parseTurnReply(
+export function parseTurnReplyDetailed(
   reply: string,
   expectedSpeaker: AgentId,
-  recentOriginals: string[] = [],
-): ParsedTurn | null {
-  const recentSet = new Set(recentOriginals.map(norm));
-  const usable = (speaker: unknown, original: unknown): original is string =>
-    AGENT_IDS.includes(speaker as AgentId) &&
-    typeof original === 'string' && original.trim().length > 0 &&
-    !recentSet.has(norm(original));
+  recent: RecentLine[] = [],
+): ParsedTurnResult {
+  const check = (original: unknown): { ok: boolean; reason: TurnRejectReason; similarity: number } => {
+    if (typeof original !== 'string' || !original.trim()) {
+      return { ok: false, reason: 'unparseable', similarity: 0 };
+    }
+    if (!isEnglishLine(original)) {
+      return { ok: false, reason: 'non-english', similarity: 0 };
+    }
+    const a = assessLine(original, expectedSpeaker, recent);
+    if (a.nearDuplicate) {
+      return {
+        ok: false,
+        reason: a.reason === 'exact' ? 'repeat' : 'semantic-repeat',
+        similarity: a.similarity,
+      };
+    }
+    return { ok: true, reason: 'ok', similarity: a.similarity };
+  };
 
-  const fromObject = (parsed: Record<string, unknown>): ParsedTurn | null => {
-    // Accept both the single-line schema and the older utterances[] schema.
+  let worst: ParsedTurnResult = { turn: null, reason: 'unparseable', similarity: 0 };
+  const fromObject = (parsed: Record<string, unknown>): ParsedTurnResult => {
     let raw: Record<string, unknown> | null = null;
-    if (usable(parsed.speaker, parsed.original)) raw = parsed;
+    if (typeof parsed.original === 'string') raw = parsed;
     else if (Array.isArray(parsed.utterances)) {
       raw = (parsed.utterances as Record<string, unknown>[])
-        .find((u) => usable(u?.speaker, u?.original)) ?? null;
+        .find((u) => typeof u?.original === 'string') ?? null;
     }
-    if (!raw) return null;
+    if (!raw) return worst;
+    const verdict = check(raw.original);
+    if (!verdict.ok) return { turn: null, reason: verdict.reason, similarity: verdict.similarity };
     const movesRaw = (parsed.moves && typeof parsed.moves === 'object'
       ? parsed.moves : {}) as Record<string, unknown>;
     const moves: Partial<Record<AgentId, Room>> = {};
@@ -448,68 +563,102 @@ export function parseTurnReply(
     const nw = parsed.newWord as { word?: string; meaning?: string; coinedBy?: string } | null;
     const original = String(raw.original).trim().slice(0, 240);
     return {
-      topic: String(parsed.topic ?? 'a living moment').slice(0, 80),
-      tone: TONES.includes(parsed.tone as Tone) ? parsed.tone as Tone : 'calm',
-      moves,
-      thoughts: pickStrings(parsed.thoughts),
-      plans: pickStrings(parsed.plans),
-      moods: pickStrings(parsed.moods),
-      line: {
-        speaker: raw.speaker as AgentId,
-        original,
-        translation: String(raw.translation ?? original).trim().slice(0, 240) || original,
-        language: String(raw.language ?? 'mixed').slice(0, 40),
+      reason: 'ok', similarity: verdict.similarity,
+      turn: {
+        topic: String(parsed.topic ?? 'a living moment').slice(0, 80),
+        tone: TONES.includes(parsed.tone as Tone) ? parsed.tone as Tone : 'calm',
+        moves,
+        thoughts: pickStrings(parsed.thoughts),
+        plans: pickStrings(parsed.plans),
+        moods: pickStrings(parsed.moods),
+        line: {
+          speaker: expectedSpeaker,
+          original,
+          translation: original,
+          language: 'English',
+        },
+        warmthDelta: clamp(Number(parsed.warmthDelta ?? 0) || 0, -6, 6),
+        tensionDelta: clamp(Number(parsed.tensionDelta ?? 0) || 0, -6, 6),
+        newWord: nw?.word && nw?.meaning && isEnglishLine(String(nw.word))
+          ? { word: String(nw.word).slice(0, 40), meaning: String(nw.meaning).slice(0, 120), coinedBy: String(nw.coinedBy ?? 'Mike').slice(0, 40) }
+          : undefined,
       },
-      warmthDelta: clamp(Number(parsed.warmthDelta ?? 0) || 0, -6, 6),
-      tensionDelta: clamp(Number(parsed.tensionDelta ?? 0) || 0, -6, 6),
-      newWord: nw?.word && nw?.meaning
-        ? { word: String(nw.word).slice(0, 40), meaning: String(nw.meaning).slice(0, 120), coinedBy: String(nw.coinedBy ?? 'Mike').slice(0, 40) }
-        : undefined,
     };
   };
 
-  const text = reply.replace(/```(?:json)?/gi, '').trim();
+  const text = reply
+    .replace(/```(?:json)?/gi, '')
+    .replace(/[\u201c\u201d]/g, '"')
+    .replace(/[\u2018\u2019]/g, "'")
+    .trim();
   const start = text.indexOf('{');
-  const end = text.lastIndexOf('}');
-  if (start >= 0 && end > start) {
-    const slice = text.slice(start, end + 1);
-    for (const candidate of [slice, slice.replace(/,\s*([}\]])/g, '$1')]) {
+  if (start >= 0) {
+    const slice = text.slice(start);
+    const candidates = [
+      slice.slice(0, slice.lastIndexOf('}') + 1),
+      slice.replace(/,\s*([}\]])/g, '$1'),
+      repairTruncatedJson(slice),
+      repairTruncatedJson(slice.replace(/,\s*([}\]])/g, '$1')),
+    ].filter((c) => c.length > 1);
+    for (const candidate of candidates) {
       try {
-        const turn = fromObject(JSON.parse(candidate) as Record<string, unknown>);
-        if (turn) return turn;
+        const result = fromObject(JSON.parse(candidate) as Record<string, unknown>);
+        if (result.turn) return result;
+        if (result.reason !== 'unparseable') worst = result;
       } catch { /* try next repair */ }
     }
   }
-  // Salvage from truncation: pull speaker/original/translation fields out
-  // of a partial object even when the closing braces never arrived.
+  // Salvage from truncation: pull fields out of a partial object even
+  // when closing braces (or the end of the line itself) never arrived.
   const field = (name: string): string | null => {
     const m = text.match(new RegExp(`"${name}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"`));
-    if (!m) return null;
-    try { return JSON.parse(`"${m[1]}"`) as string; } catch { return m[1]; }
+    if (m) {
+      try { return JSON.parse(`"${m[1]}"`) as string; } catch { return m[1]; }
+    }
+    const partial = text.match(new RegExp(`"${name}"\\s*:\\s*"([^"]*)$`));
+    return partial?.[1]?.trim() ? partial[1] : null;
   };
-  const speaker = field('speaker') ?? expectedSpeaker;
   const original = field('original');
-  if (original && usable(speaker, original)) {
+  if (original) {
+    const verdict = check(original);
+    if (!verdict.ok) return { turn: null, reason: verdict.reason, similarity: verdict.similarity };
     return {
-      topic: field('topic') ?? 'a living moment', tone: 'calm', moves: {},
-      thoughts: {}, plans: {}, moods: {},
-      line: {
-        speaker: speaker as AgentId, original: original.trim().slice(0, 240),
-        translation: (field('translation') ?? original).trim().slice(0, 240),
-        language: field('language') ?? 'mixed',
+      reason: 'ok', similarity: verdict.similarity,
+      turn: {
+        topic: field('topic') ?? 'a living moment', tone: 'calm', moves: {},
+        thoughts: {}, plans: {}, moods: {},
+        line: {
+          speaker: expectedSpeaker, original: original.trim().slice(0, 240),
+          translation: original.trim().slice(0, 240), language: 'English',
+        },
+        warmthDelta: 0, tensionDelta: 0,
       },
-      warmthDelta: 0, tensionDelta: 0,
     };
   }
-  return null;
+  return worst;
+}
+
+export function parseTurnReply(
+  reply: string,
+  expectedSpeaker: AgentId,
+  recentOriginals: string[] = [],
+): ParsedTurn | null {
+  return parseTurnReplyDetailed(
+    reply, expectedSpeaker,
+    recentOriginals.map((original) => ({ speaker: '', original })),
+  ).turn;
 }
 
 async function llmTurn(
   state: FamilyState, provider: LlmProvider, speaker: AgentId,
+  directive: TopicDirective,
 ): Promise<ParsedTurn | null> {
-  const recent = recentUtterances(state, 10);
+  const stats = state.llmStats!;
+  const recent = recentUtterances(state, 12);
+  const recentLines: RecentLine[] = recent.map((u) => ({ speaker: u.speaker, original: u.original }));
   const last = recent[recent.length - 1];
   const listeners = AGENT_IDS.filter((id) => id !== speaker);
+  const events = activeEventsOf(state);
   const who = AGENT_IDS.map((id) => {
     const a = state.agents[id];
     const mem = retrieveMemories(state.memories, id, state.day * 24 + state.hour, 1)
@@ -517,60 +666,119 @@ async function llmTurn(
     return `${a.name} (${a.role}, ${a.ageYears.toFixed(1)}y, ${a.room}, ${a.mood}, ` +
       `energy ${Math.round(a.needs.energy)} hunger ${Math.round(a.needs.hunger)} ` +
       `affection ${Math.round(a.needs.affection)} fun ${Math.round(a.needs.fun)}, ` +
-      `thought "${a.thought}", plan "${a.plan}", speaks ${a.languagePreference}${mem ? `, remembers: ${mem}` : ''})`;
+      `thought "${a.thought}", plan "${a.plan}"${mem ? `, remembers: ${mem}` : ''})`;
   }).join('\n');
   const system =
-    'You simulate a living home in India: Viv (mother, schoolteacher), Bob (father, WFH software engineer), ' +
+    'You simulate a living home: Viv (mother, schoolteacher), Bob (father, work-from-home software engineer), ' +
     'Mike (toddler son). Real friction, affection, humour, arguments that get repaired. ' +
+    'EVERYTHING IS PURE ENGLISH: the spoken line, thoughts, topic — no Hindi, no Hinglish, no other language. ' +
     `It is now ${state.agents[speaker].name}'s turn to speak ONE line, freshly reacting to what was just said. ` +
-    'Reply ONLY with one compact JSON object, no markdown: ' +
+    'Reply ONLY with one compact JSON object, no markdown, no prose before or after: ' +
     `{"topic":string,"tone":"warm|playful|friction|makeup|calm|busy",` +
-    `"speaker":"${speaker}","original":string,"translation":string,"language":string,` +
+    `"speaker":"${speaker}","original":string,` +
     '"moves":{"viv":room,"bob":room,"mike":room},' +
     '"thoughts":{"viv":string,"bob":string,"mike":string},' +
-    '"plans":{"viv":string,"bob":string,"mike":string},' +
-    '"moods":{"viv":string,"bob":string,"mike":string},' +
     '"warmthDelta":number,"tensionDelta":number}. ' +
+    'Keep "original" under 18 words and each thought under 12 words so the JSON never truncates. ' +
     'Rooms: kitchen, living, bedroom, kids, bathroom, garden, outside. Move people purposefully ' +
     '(cooking->kitchen, story->kids, work->living/bedroom, play->garden/living, bath->bathroom, sleep->bedroom/kids). ' +
     `thoughts: ${listeners.map((id) => state.agents[id].name).join(' and ')} are LISTENING — their thoughts must ` +
     'reflect on what they just heard and what they might say next; the speaker\'s thought is their inner monologue. ' +
-    'Language is their free choice: Hindi, English, Hinglish, or Mike\'s invented words ' +
-    '(loket = toy rocket, golu-molu = Viv\'s pet name for Mike, dabba-nagar = moving boxes). Translation always English. ' +
-    'Keep the line short and natural, like real speech. NEVER repeat or paraphrase the do-not-repeat lines.';
+    'Mike speaks simple toddler English and may coin playful English words. ' +
+    'NEVER repeat or paraphrase recent lines, and avoid the overused words listed — ' +
+    'the conversation must keep moving somewhere new.';
+  const arcInstruction = events.length
+    ? `God-mode event is dominant: stay anchored to it, but take a NEW angle this turn ` +
+      `(intent: ${directive.intent}); do not rehash the same detail.\n`
+    : directive.pivot
+      ? `TOPIC PIVOT REQUIRED: "${directive.currentTopic}" has run ${directive.turnsOnTopic} turns ` +
+        `(lifespan ${directive.lifespan}). Close it in half a sentence if needed and move to a NEW topic, ` +
+        `ideally: ${directive.suggestedTopic}. Set "topic" to the new subject. Intent: ${directive.intent}.\n`
+      : `Current topic "${directive.currentTopic ?? 'open'}" (turn ${directive.turnsOnTopic + 1} of ~${directive.lifespan}); ` +
+        `deepen it or let it evolve naturally. Intent this turn: ${directive.intent}.\n`;
   const user =
     `Day ${state.day} ${String(state.hour).padStart(2, '0')}:${String(state.minute ?? 0).padStart(2, '0')}, ` +
     `${state.weather}, warmth ${Math.round(state.warmth)}, tension ${Math.round(state.tension)}, ` +
     `balance ${formatINR(state.economy.balance)}, house fund ${houseGoalProgress(state.economy)}%.\n${who}\n` +
     `Goals: ${state.goals.map((g) => `${g.title} ${Math.round(g.progress)}%`).join('; ')}.\n` +
     `World: ${state.world.map((p) => `${p.name} (${p.relation})`).join(', ')}. ` +
-    `Words: ${state.lexicon.slice(-6).map((l) => `${l.word}=${l.meaning}`).join('; ')}.\n` +
+    `Mike's words: ${state.lexicon.slice(-6).map((l) => `${l.word}=${l.meaning}`).join('; ')}.\n` +
     eventPromptBlock(state) +
+    arcInstruction +
+    (directive.avoidWords.length
+      ? `Overused words — do NOT use these: ${directive.avoidWords.join(', ')}.\n` : '') +
+    (directive.avoidPhrases.length
+      ? `Overused phrases — do NOT use these: ${directive.avoidPhrases.join(' | ')}.\n` : '') +
     `Conversation so far:\n${recent.map((u) => `- ${u.speaker}: ${u.original}`).join('\n') || '- (silence)'}\n` +
-    (last ? `Just said by ${last.speaker}: "${last.original}" — ${state.agents[speaker].name} responds to THAT.\n` : '') +
-    `Do-not-repeat: ${recent.map((u) => u.original).join(' | ') || 'none'}`;
-  let reply: string | null = null;
-  try {
-    reply = await provider.complete(system, user, { maxTokens: 380 });
-  } catch (err) {
-    provider.lastError = `provider threw: ${(err as Error).message}`.slice(0, 300);
-    return null;
+    (last ? `Just said by ${last.speaker}: "${last.original}" — ${state.agents[speaker].name} responds to THAT, in fresh words.\n` : '');
+
+  // One retry with explicit rejection feedback before mock fallback:
+  // parse/truncation, repeat, semantic circling, non-English, ignored
+  // god-mode event, and refused topic pivot are all recoverable.
+  let feedback = '';
+  for (let attempt = 0; attempt < 2; attempt++) {
+    stats.attempts++;
+    if (attempt > 0) stats.retries++;
+    let reply: string | null = null;
+    try {
+      reply = await provider.complete(system, user + feedback, {
+        maxTokens: 512,
+        temperature: attempt === 0 ? 0.95 : 1.05,
+      });
+    } catch (err) {
+      provider.lastError = `provider threw: ${(err as Error).message}`.slice(0, 300);
+    }
+    if (!reply) {
+      // Provider/quota failure: retrying burns quota, go straight to mock.
+      stats.providerFailures++;
+      return null;
+    }
+    const result = parseTurnReplyDetailed(reply, speaker, recentLines);
+    let turn = result.turn;
+    let rejectReason: string | null = null;
+    if (!turn) {
+      rejectReason = result.reason;
+      if (result.reason === 'unparseable') stats.parseFailures++;
+      else if (result.reason === 'repeat') stats.repeatRejections++;
+      else if (result.reason === 'semantic-repeat') stats.semanticRejections++;
+      else if (result.reason === 'non-english') stats.semanticRejections++;
+    } else if (events.length) {
+      const text = `${turn.line.original} ${Object.values(turn.thoughts).join(' ')}`;
+      const mustAnchor = events.some((e) => e.phase !== 'resolving' || e.turnsElapsed % 2 === 0);
+      if (mustAnchor && !events.some((e) => isAnchored(text, e))) {
+        stats.eventAnchorRejections++;
+        rejectReason = 'ignored the active god-mode event';
+        turn = null;
+      }
+    } else if (directive.pivot
+      && lineSimilarity(turn.topic, directive.currentTopic ?? '') >= 0.35) {
+      stats.topicPivotRejections++;
+      rejectReason = `refused the topic pivot (stayed on "${turn.topic}")`;
+      turn = null;
+    }
+    if (turn) {
+      stats.successes++;
+      if (turn.newWord && state.lexicon.some((l) => l.word === turn.newWord!.word)) {
+        turn.newWord = undefined;
+      }
+      return turn;
+    }
+    provider.lastError =
+      `LLM reply rejected (${rejectReason}, ${reply.length} chars): ${reply.slice(0, 120).replace(/\s+/g, ' ')}`;
+    feedback =
+      `\nRETRY: your previous reply was rejected (${rejectReason}). ` +
+      'Reply with ONLY the compact JSON object, shorter than before, pure English, ' +
+      'completely different wording and angle. Do not reuse the overused words.';
   }
-  if (!reply) return null; // provider.lastError already describes why
-  const turn = parseTurnReply(reply, speaker, recent.map((u) => u.original));
-  if (!turn) {
-    provider.lastError = `unparseable/repeat LLM reply (${reply.length} chars): ${reply.slice(0, 120).replace(/\s+/g, ' ')}`;
-    return null;
-  }
-  if (turn.newWord && state.lexicon.some((l) => l.word === turn.newWord!.word)) turn.newWord = undefined;
-  return turn;
+  return null;
 }
 
 /** Mock turn: event arcs first, whisper nudge, else a coherent scene. */
-function mockTurn(state: FamilyState, speaker: AgentId): ParsedTurn {
+function mockTurn(state: FamilyState, speaker: AgentId, directive?: TopicDirective): ParsedTurn {
   const events = activeEventsOf(state);
   const whisper = state.whisperState;
-  const recent = recentUtterances(state, 40).map((u) => u.original);
+  const recent: RecentLine[] = recentUtterances(state, 40)
+    .map((u) => ({ speaker: u.speaker, original: u.original }));
   if (events.length) {
     // Primary arc: a fresh arrival outranks older arcs; otherwise rotate
     // so stacked events all stay in the conversation.
@@ -589,12 +797,12 @@ function mockTurn(state: FamilyState, speaker: AgentId): ParsedTurn {
     };
   }
   if (whisper && whisper.turnsLeft > 0 && speaker === whisper.agent) {
-    const draft = mockDraft(state, [], null, speaker);
+    const draft = mockDraft(state, [], null, speaker, directive);
     const name = state.agents[speaker].name;
     const original = speaker === 'mike'
       ? `Mama, ${whisper.text}!`
       : speaker === 'viv'
-        ? `Ek khayal baar-baar aa raha hai… ${whisper.text}. Is par sochna padega.`
+        ? `A thought keeps coming back to me… ${whisper.text}. I need to think about that.`
         : `Okay, this thought will not leave me: ${whisper.text}. Let us act on it.`;
     const thoughts = { ...draft.thoughts };
     thoughts[speaker] = `The whisper again: ${whisper.text}`;
@@ -608,13 +816,13 @@ function mockTurn(state: FamilyState, speaker: AgentId): ParsedTurn {
       moves: draft.moves, thoughts, plans, moods: draft.moods,
       line: {
         speaker, original: original.slice(0, 240),
-        translation: `A thought keeps returning to ${name}: ${whisper.text}`,
-        language: speaker === 'bob' ? 'English' : 'Hindi mix',
+        translation: original,
+        language: 'English',
       },
       warmthDelta: 1, tensionDelta: 0,
     };
   }
-  const draft = mockDraft(state, [], null, speaker);
+  const draft = mockDraft(state, [], null, speaker, directive);
   const spoken = draft.lines.filter((l) => l.speaker !== 'world');
   const line = spoken.find((l) => l.speaker === speaker) ?? spoken[0];
   const lastHeard = recentUtterances(state, 4).filter((u) => u.speaker !== 'world').pop();
@@ -653,33 +861,30 @@ export async function generateBeat(
   const events = activeEventsOf(state);
   const provider = opts.provider ?? getProvider();
   const speaker = chooseNextSpeaker(state);
+  const directive = topicDirective(
+    state, speaker,
+    recentUtterances(state, 12).map((u) => ({ speaker: u.speaker, original: u.original })),
+    { eventAnchored: events.length > 0 },
+  );
 
   let turn: ParsedTurn | null = null;
   let source = 'mock';
   if (provider.name !== 'mock') {
-    turn = await llmTurn(state, provider, speaker);
-    if (turn && events.length) {
-      // Anchoring guarantee: while an arc is arriving/adapting, a turn
-      // that ignores it entirely is replaced by an event-aware turn.
-      // In the resolving phase drift is allowed on alternate turns.
-      const text = `${turn.line.original} ${turn.line.translation} ${Object.values(turn.thoughts).join(' ')}`;
-      const mustAnchor = events.some((e) => e.phase !== 'resolving' || e.turnsElapsed % 2 === 0);
-      if (mustAnchor && !events.some((e) => isAnchored(text, e))) {
-        provider.lastError = 'LLM turn ignored the active god-mode event; used event-aware fallback';
-        turn = null;
-      }
-    }
+    turn = await llmTurn(state, provider, speaker, directive);
     if (turn) {
       source = provider.name;
       state.lastLlmError = provider.lastError ?? null;
     } else {
       state.lastLlmError = provider.lastError ?? 'LLM turn failed without a reason';
+      state.llmStats!.mockFallbacks++;
     }
   }
   if (!turn) {
-    turn = mockTurn(state, speaker);
+    turn = mockTurn(state, speaker, directive);
     source = provider.name === 'mock' ? 'mock' : 'mock-fallback';
   }
+  // Topic arc bookkeeping: pivots reset the lifespan clock.
+  recordTopic(state, turn.topic);
   turn.moves = constrainMoves(state, turn.moves);
 
   state.beatCount = (state.beatCount ?? 0) + 1;

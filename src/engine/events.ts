@@ -87,7 +87,7 @@ function propLabelOf(kind: EventKind, description: string): string | undefined {
 
 const KIND_EFFECTS: Record<EventKind, string[]> = {
   visitor: ['extra person in the house', 'meals & sleeping arrangements adapt', 'routines bend around the guest'],
-  weather: ['weather changes outside', 'plans move indoors', 'windows, clothes, chai — all react'],
+  weather: ['weather changes outside', 'plans move indoors', 'windows, clothes, tea — all react'],
   power: ['lights out, candlelight', 'fans/screens off', 'everyone gathers in one room'],
   festival: ['decorations up', 'sweets & special food', 'celebration budget from the ledger'],
   pet: ['new family member with paws', 'feeding & play duties', 'Mike has a new best friend'],
@@ -179,7 +179,7 @@ export function activateEvent(state: FamilyState, description: string): WorldEve
       bob.plan = 'No garden, no market run — indoor day.';
       mike.plan = 'Baarish dekho khidki se!';
       viv.thought = 'Rain changes every plan I made today.';
-      bob.thought = 'Rain on the roof, chai in hand — could be worse.';
+      bob.thought = 'Rain on the roof, tea in hand — could be worse.';
       mike.thought = 'Tana-tan! Baarish ki awaaz!';
       state.warmth = clamp(state.warmth + 2);
       break;
@@ -367,7 +367,7 @@ export function anchorTokens(ev: WorldEvent): string[] {
     power: ['power', 'bijli', 'candle', 'mombatti', 'andhera', 'dark', 'light', 'fan', 'inverter'],
     festival: ['festival', 'tyohar', 'mithai', 'sweet', 'decoration', 'saj', 'celebrat', 'diya', 'rang'],
     pet: ['pet', 'puppy', 'dog', 'kitten', 'cat', 'paw', 'tail', 'bowl', 'kutta', 'billi'],
-    object: ['new', 'naya', 'unbox', 'corner', 'dabba'],
+    object: ['new', 'unbox', 'corner', 'box', 'gift'],
     illness: ['fever', 'bukhar', 'sick', 'bimaar', 'soup', 'medicine', 'dawai', 'rest', 'thermometer', 'doctor'],
     money: ['money', 'paisa', 'budget', 'balance', 'bill', 'house fund', 'gullak', 'rupee'],
     job: ['job', 'work', 'office', 'promotion', 'salary', 'boss', 'team', 'offer'],

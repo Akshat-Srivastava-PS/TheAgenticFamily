@@ -54,25 +54,25 @@ export function agentTick(state: FamilyState, r: () => number): void {
 interface Line { original: string; translation: string; language: string }
 const LINES: Record<string, Line[]> = {
   morning: [
-    { original: 'Chai ready hai, uth jao!', translation: 'Tea is ready, wake up!', language: 'Hindi mix' },
+    { original: 'Tea is ready, wake up!', translation: 'Tea is ready, wake up!', language: 'English' },
     { original: 'Five more minutes, Viv. The bed has custody.', translation: 'Five more minutes, Viv. The bed has custody.', language: 'English' },
-    { original: 'Mama, loket kahan?', translation: 'Mama, where is the rocket?', language: 'Hindi mix' },
+    { original: 'Mama, where is the rocket?', translation: 'Mama, where is the rocket?', language: 'English' },
   ],
   friction: [
     { original: 'You were on calls all evening. The boxes, the biscuits — all me.', translation: 'You were on calls all evening. The boxes, the biscuits — all me.', language: 'English' },
-    { original: 'I know. Sorry. Tonight I clear, you rest — pakka.', translation: 'I know. Sorry. Tonight I clear, you rest — promise.', language: 'English-Hindi' },
-    { original: 'Blue cup! Mera blue cup!', translation: 'Blue cup! My blue cup!', language: 'Hindi mix' },
-    { original: 'Budget dekha? Is month thoda sambhal ke.', translation: 'Seen the budget? Let us be careful this month.', language: 'Hindi mix' },
+    { original: 'I know. Sorry. Tonight I clear, you rest — promise.', translation: 'I know. Sorry. Tonight I clear, you rest — promise.', language: 'English' },
+    { original: 'Blue cup! My blue cup!', translation: 'Blue cup! My blue cup!', language: 'English' },
+    { original: 'Seen the budget? Let us be careful this month.', translation: 'Seen the budget? Let us be careful this month.', language: 'English' },
   ],
   affection: [
-    { original: 'Golu-molu, idhar aao, story sunte hain.', translation: 'Golu-molu, come here, let us hear a story.', language: 'Hindi mix' },
+    { original: 'Little one, come here, let us hear a story.', translation: 'Little one, come here, let us hear a story.', language: 'English' },
     { original: 'Your painting corner looks like a tiny sunrise.', translation: 'Your painting corner looks like a tiny sunrise.', language: 'English' },
-    { original: 'Papa loket phir up!', translation: 'Papa, rocket up again!', language: 'Mike-ish' },
+    { original: 'Papa, rocket up again!', translation: 'Papa, rocket up again!', language: 'English' },
   ],
   evening: [
-    { original: 'Khichdi on the floor cushions, like day one.', translation: 'Khichdi on the floor cushions, like day one.', language: 'English' },
-    { original: 'House fund is at ${pct}%. Garden, we are coming.', translation: 'House fund progress noted. Garden, we are coming.', language: 'English' },
-    { original: 'Kal school mein painting day hai.', translation: 'Tomorrow is painting day at school.', language: 'Hindi' },
+    { original: 'Warm lentil rice on the floor cushions, like day one.', translation: 'Warm lentil rice on the floor cushions, like day one.', language: 'English' },
+    { original: 'House fund is at ${pct}%. Garden, we are coming.', translation: 'House fund is at ${pct}%. Garden, we are coming.', language: 'English' },
+    { original: 'Tomorrow is painting day at school.', translation: 'Tomorrow is painting day at school.', language: 'English' },
   ],
 };
 
@@ -83,7 +83,7 @@ export async function dialogue(state: FamilyState, r: () => number): Promise<Utt
     const context = Object.values(state.agents)
       .map((a) => `${a.name} (${a.role}, mood ${a.mood}, thought: ${a.thought})`).join('\n');
     const reply = await provider.complete(
-      'You simulate a family of AI agents. Reply ONLY with a JSON array of 3-5 objects: {speaker:"viv"|"bob"|"mike",original,translation,language,thought}. They may speak Hindi, English, a mix, or invented words; translation is always English. Include real friction and affection.',
+      'You simulate a family of AI agents. Reply ONLY with a JSON array of 3-5 objects: {speaker:"viv"|"bob"|"mike",original,translation,language,thought}. They speak only English; translation is the same as the original and language is always English. Include real friction and affection.',
       `Day ${state.day}, hour ${state.hour}, weather ${state.weather}, warmth ${state.warmth}, tension ${state.tension}.\n${context}\n${eventPromptBlock(state)}Never repeat these recent lines:\n${recentUtterances(state, 12).map((u) => `- ${u.speaker}: ${u.original}`).join('\n')}`,
     );
     if (reply) {
@@ -93,7 +93,7 @@ export async function dialogue(state: FamilyState, r: () => number): Promise<Utt
           return parsed.slice(0, 6).map((u) => ({
             speaker: (u.speaker ?? 'viv') as Utterance['speaker'],
             original: String(u.original ?? ''), translation: String(u.translation ?? ''),
-            language: String(u.language ?? 'mixed'), thought: u.thought,
+            language: String(u.language ?? 'English'), thought: u.thought,
             room: state.agents[(u.speaker as AgentId) ?? 'viv']?.room ?? 'living', hour: state.hour,
           }));
         }
@@ -109,7 +109,7 @@ export async function dialogue(state: FamilyState, r: () => number): Promise<Utt
     return {
       speaker,
       original: line.original.replace('${pct}', String(houseGoalProgress(state.economy))),
-      translation: line.translation, language: line.language,
+      translation: line.translation.replace('${pct}', String(houseGoalProgress(state.economy))), language: line.language,
       thought: state.agents[speaker].thought, room: state.agents[speaker].room, hour: state.hour,
     };
   });
@@ -120,7 +120,7 @@ export function reflect(state: FamilyState, r: () => number): void {
   const argued = state.tension > 45;
   const lessons: [AgentId, string][] = argued
     ? [['bob', 'When Viv goes quiet, help first, joke later.'], ['viv', 'Say the need plainly before it becomes a storm.']]
-    : [['viv', 'Small rituals — chai, story, cushions — hold the house together.'], ['bob', 'Play first, then the to-do list feels smaller.']];
+    : [['viv', 'Small rituals — tea, story, cushions — hold the house together.'], ['bob', 'Play first, then the to-do list feels smaller.']];
   for (const [agent, text] of lessons) state.lessons = reinforceLesson(state.lessons, agent, state.day, text);
   state.lessons = decayLessons(state.lessons);
 
@@ -214,8 +214,8 @@ export async function advanceDay(
   state.tension = clamp(state.tension + (r() * 24 - 14) + (event ? 8 : 0));
   state.warmth = clamp(state.warmth + (r() * 16 - 7) - (state.tension > 55 ? 5 : 0));
 
-  const titles = ['The Day of Small Victories', 'Chai, Calls and Compromises', 'The Blue Cup Summit',
-    'Rain on the Garden', 'Dabba-Nagar Shrinks', 'A Story Before Sleep', 'Market Day Diplomacy'];
+  const titles = ['The Day of Small Victories', 'Tea, Calls and Compromises', 'The Blue Cup Summit',
+    'Rain on the Garden', 'Box City Shrinks', 'A Story Before Sleep', 'Market Day Diplomacy'];
   const title = event ? `The Day of: ${event}` : pick(r, titles);
   const utterances = state.today.length ? state.today.slice(-160) : await dialogue(state, r);
   state.days.push({
