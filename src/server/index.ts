@@ -6,12 +6,14 @@ import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ensureStateShape } from '../engine/beat.js';
+import { beatDelayMs, budgetConfigFromEnv, budgetHealth, isWatched, llmGate } from '../engine/budget.js';
+import { ensureLifeAnchor, reanchorLife, syncAgesFromAnchor } from '../engine/life.js';
 import { activateEvent, resolveEvent, setWhisper } from '../engine/events.js';
 import type { AgentId } from '../engine/types.js';
 import { getProvider } from '../engine/llm.js';
 import { nextBeatDelayMs } from '../engine/playback.js';
 import { advanceDay, advanceHour, runBeat } from '../engine/simulation.js';
-import { FamilyDb } from './db.js';
+import { createStore } from './store.js';
 import { prefetchLine, synthesizeLine, ttsHealth } from './tts.js';
 
 const app = Fastify({ logger: true });
@@ -26,9 +28,21 @@ app.addHook('onSend', async (req, reply) => {
 });
 await app.register(cors, { origin: true });
 
-const db = new FamilyDb();
-let state = ensureStateShape(db.load());
-const persist = () => db.save(state);
+// Durable store: Neon Postgres when DATABASE_URL is set (Render's free
+// disk is ephemeral), local SQLite otherwise. See store.ts.
+const { store, state: loadedState } = await createStore();
+let state = ensureStateShape(loadedState);
+ensureLifeAnchor(state, Date.now());
+syncAgesFromAnchor(state, Date.now());
+const persist = () => store.save(state);
+persist();
+
+// Flush pending Neon writes on shutdown so a redeploy loses nothing.
+for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+  process.on(signal, () => {
+    void store.flush().finally(() => process.exit(0));
+  });
+}
 
 // --- The living loop -------------------------------------------------------
 // Continuous turn-taking, no dead air: each beat is ONE freshly generated
@@ -44,6 +58,10 @@ const persist = () => db.save(state);
 // LLM quota out -> varied mock turns at the same cadence; never freezes,
 // never repeats. Pause (state.paused) stops the loop.
 const beatCapSeconds = Math.min(3600, Math.max(5, Number(process.env.BEAT_SECONDS ?? 40) || 40));
+// Beat budget (budget.ts): watched = full cadence, unwatched = slow,
+// daily LLM call cap + 429 circuit breaker protect the shared pool.
+const budgetCfg = budgetConfigFromEnv();
+let lastViewerPollMs: number | null = null;
 const simMinutesPerRealMinute = Math.min(60, Math.max(0.1, Number(process.env.SIM_MINUTES_PER_BEAT ?? 3) || 3));
 let beating = false;
 let lastBeatWall = Date.now();
@@ -67,10 +85,14 @@ async function livingBeat(): Promise<void> {
   const startedAt = Date.now();
   try {
     const elapsedSeconds = Math.max(1, (startedAt - lastBeatWall) / 1000);
+    syncAgesFromAnchor(state, startedAt);
     const lines = await runBeat(state, {
       simMinutes: Math.max(0.2, simMinutesPerRealMinute * elapsedSeconds / 60),
       ageDays: elapsedSeconds / 86400,
+      now: startedAt,
+      dailyCallBudget: budgetCfg.dailyCallBudget,
     });
+    syncAgesFromAnchor(state, Date.now());
     lastBeatWall = startedAt;
     lastGenerationMs = Date.now() - startedAt;
     persist();
@@ -88,12 +110,21 @@ async function livingBeat(): Promise<void> {
       'living turn',
     );
     // Prefetch the next turn so it lands as this line finishes playing.
-    schedule(nextBeatDelayMs(lines, {
+    // Unwatched (no /api/home poll recently) the house slows right down
+    // to protect the shared free neuron pool; watched on mock (daily
+    // cap / circuit open) it still lives at a slower cadence.
+    const naturalDelayMs = nextBeatDelayMs(lines, {
       maxBeatSeconds: beatCapSeconds,
       generationLeadMs: Math.min(8_000, Math.max(1_000, lastGenerationMs)),
       // Voice must be synthesized before the current audio ends, or
       // text runs ahead of voice. Measured TTS latency drives the lead.
       synthesisLeadMs: Math.min(6_000, Math.max(500, ttsHealth().lastLatencyMs ?? 1_500)),
+    });
+    schedule(beatDelayMs({
+      naturalDelayMs,
+      watched: isWatched(lastViewerPollMs, Date.now(), budgetCfg.watchedWindowSeconds),
+      llmAllowed: llmGate(state, Date.now(), budgetCfg.dailyCallBudget).allowed,
+      unwatchedBeatSeconds: budgetCfg.unwatchedBeatSeconds,
     }));
   } catch (err) {
     app.log.error(err, 'living turn failed; retrying shortly');
@@ -130,8 +161,23 @@ app.get('/health', async () => ({
     turnsElapsed: e.turnsElapsed, durationTurns: e.durationTurns,
   })),
   tts: ttsHealth(),
+  budget: budgetHealth(state, Date.now(), budgetCfg),
+  persistence: store.health(),
+  viewer: {
+    watched: isWatched(lastViewerPollMs, Date.now(), budgetCfg.watchedWindowSeconds),
+    lastPollAt: lastViewerPollMs ? new Date(lastViewerPollMs).toISOString() : null,
+    watchedWindowSeconds: budgetCfg.watchedWindowSeconds,
+  },
+  mikeAgeYears: state.agents.mike.ageYears,
 }));
-app.get('/api/home', async () => state);
+app.get('/api/home', async () => {
+  const wasWatched = isWatched(lastViewerPollMs, Date.now(), budgetCfg.watchedWindowSeconds);
+  lastViewerPollMs = Date.now();
+  if (!wasWatched && !state.paused && nextBeatAt - Date.now() > 10_000) {
+    schedule(1_500); // viewer arrived: living cadence resumes now
+  }
+  return state;
+});
 
 // Realistic voices: server-synthesized neural audio (see tts.ts).
 // Public endpoint, so: short text cap + per-IP token bucket; results
@@ -184,6 +230,7 @@ app.get('/api/days', async () => state.days);
 app.post<{ Body: { hours?: number; day?: boolean } }>('/api/advance', async (req) => {
   if (req.body?.day) await advanceDay(state);
   else for (let i = 0; i < Math.min(24, req.body?.hours ?? 1); i++) await advanceHour(state);
+  reanchorLife(state, Date.now()); // manual skip survives the anchor sync
   persist();
   return state;
 });
@@ -239,5 +286,6 @@ const port = Number(process.env.PORT ?? 8787);
 await app.listen({ port, host: process.env.HOST ?? '0.0.0.0' });
 console.log(
   `The Agentic Family — day ${state.day}, provider ${getProvider().name}, ` +
-  `continuous turn-taking (cap ${beatCapSeconds}s), http://localhost:${port}`,
+  `continuous turn-taking (cap ${beatCapSeconds}s, unwatched ${budgetCfg.unwatchedBeatSeconds}s, ` +
+  `LLM budget ${budgetCfg.dailyCallBudget}/UTC-day), persistence ${store.mode}, http://localhost:${port}`,
 );
