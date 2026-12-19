@@ -113,6 +113,8 @@ app.get('/health', async () => ({
   lastGenerationMs,
   nextBeatInSeconds: Math.max(0, Math.round((nextBeatAt - Date.now()) / 1000)),
   lastLlmError: state.lastLlmError ?? getProvider().lastError ?? null,
+  llmStats: state.llmStats ?? null,
+  conversation: state.conversation ?? null,
   activeEvents: (state.activeEvents ?? []).map((e) => ({
     id: e.id, description: e.description, kind: e.kind, phase: e.phase,
     turnsElapsed: e.turnsElapsed, durationTurns: e.durationTurns,

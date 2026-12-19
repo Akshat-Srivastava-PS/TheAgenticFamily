@@ -7,20 +7,18 @@
  * back-to-back with no gaps.
  *
  * Provider chain (free tier only, no keys):
- *  1. Microsoft Edge neural voices via `msedge-tts` — hi-IN-SwaraNeural
- *     (Viv, and Mike pitch-lifted) / hi-IN-MadhurNeural (Bob), en-IN
- *     Neerja/Prabhat for English lines. Best Hindi realism available
- *     without a paid API. Caveat: this is Edge's undocumented Read
+ *  1. Microsoft Edge neural voices via `msedge-tts` — en-IN-NeerjaNeural
+ *     (Viv, and Mike pitch-lifted) / en-IN-PrabhatNeural (Bob): true
+ *     neural Indian-English voices, free, no key. Caveat: this is
+ *     Edge's undocumented Read
  *     Aloud endpoint — free and keyless, but Microsoft makes no SLA;
  *     if it changes or rate-limits, the chain below keeps voices going.
  *  2. Piper (self-hosted, offline) when PIPER_BIN + voice models are
- *     configured (see scripts/fetch-piper.sh): hi_IN-priyamvada-medium
- *     (female) / hi_IN-rohan-medium (male). Proper Hindi pronunciation,
- *     no quota ever; plainer than Edge.
+ *     configured (see scripts/fetch-piper.sh): en_GB-jenny_dioco-medium
+ *     (female) / en_GB-alan-medium (male). No quota ever; plainer
+ *     than Edge.
  *  3. HTTP 503 -> client falls back to improved speechSynthesis.
  *
- * Roman Hinglish is transliterated to Devanagari first (tts-text.ts),
- * which is what makes pronunciation correct.
  *
  * Env: TTS_PROVIDER=edge|piper|off (default edge, piper auto-fallback),
  * PIPER_BIN, PIPER_VOICE_FEMALE, PIPER_VOICE_MALE (paths to .onnx).
