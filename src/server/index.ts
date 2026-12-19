@@ -9,6 +9,7 @@ import { getProvider } from '../engine/llm.js';
 import { nextBeatDelayMs } from '../engine/playback.js';
 import { advanceDay, advanceHour, runBeat } from '../engine/simulation.js';
 import { FamilyDb } from './db.js';
+import { prefetchLine, synthesizeLine, ttsHealth } from './tts.js';
 
 const app = Fastify({ logger: true });
 await app.register(cors, { origin: true });
@@ -61,6 +62,14 @@ async function livingBeat(): Promise<void> {
     lastBeatWall = startedAt;
     lastGenerationMs = Date.now() - startedAt;
     persist();
+    // Prefetch realistic-voice audio for the fresh line while the
+    // previous one is still playing, so speech never waits on synthesis.
+    for (const line of lines) {
+      if (line.speaker !== 'world') {
+        prefetchLine(line.speaker, line.original,
+          state.agents.mike.ageYears, state.agents[line.speaker].mood);
+      }
+    }
     app.log.info(
       { beat: state.beatCount, topic: state.lastTopic, source: state.lastBeatSource,
         speaker: lines[lines.length - 1]?.speaker, lastLlmError: state.lastLlmError ?? null },
@@ -99,8 +108,53 @@ app.get('/health', async () => ({
   lastGenerationMs,
   nextBeatInSeconds: Math.max(0, Math.round((nextBeatAt - Date.now()) / 1000)),
   lastLlmError: state.lastLlmError ?? getProvider().lastError ?? null,
+  tts: ttsHealth(),
 }));
 app.get('/api/home', async () => state);
+
+// Realistic voices: server-synthesized neural audio (see tts.ts).
+// Public endpoint, so: short text cap + per-IP token bucket; results
+// are cached server-side, and the client falls back to
+// speechSynthesis on 503.
+const ttsBuckets = new Map<string, { tokens: number; at: number }>();
+app.post<{ Body: { speaker: string; text: string; mikeAge?: number; mood?: string } }>(
+  '/api/tts',
+  async (req, reply) => {
+    const { speaker, text } = req.body ?? {};
+    if (speaker !== 'viv' && speaker !== 'bob' && speaker !== 'mike') {
+      return reply.code(400).send({ error: 'speaker must be viv, bob or mike' });
+    }
+    if (!text || typeof text !== 'string' || text.trim().length < 1 || text.length > 300) {
+      return reply.code(400).send({ error: 'text required (max 300 chars)' });
+    }
+    const now = Date.now();
+    const bucket = ttsBuckets.get(req.ip) ?? { tokens: 30, at: now };
+    bucket.tokens = Math.min(30, bucket.tokens + (now - bucket.at) / 1000);
+    bucket.at = now;
+    if (bucket.tokens < 1) {
+      ttsBuckets.set(req.ip, bucket);
+      return reply.code(429).send({ error: 'tts rate limit' });
+    }
+    bucket.tokens -= 1;
+    ttsBuckets.set(req.ip, bucket);
+    try {
+      const result = await synthesizeLine(
+        speaker, text.trim(),
+        Math.min(30, Math.max(0, Number(req.body.mikeAge ?? 2) || 2)),
+        String(req.body.mood ?? '').slice(0, 40),
+      );
+      return reply
+        .header('content-type', result.contentType)
+        .header('x-tts-provider', result.provider)
+        .header('x-tts-playback-rate', String(result.playbackRate))
+        .header('cache-control', 'public, max-age=86400')
+        .send(result.audio);
+    } catch (err) {
+      app.log.warn({ err: err instanceof Error ? err.message : String(err) }, 'tts failed');
+      return reply.code(503).send({ error: 'tts unavailable' });
+    }
+  },
+);
 app.get('/api/dictionary', async () => state.lexicon);
 app.get('/api/ledger', async () => state.economy.ledger.slice(-100));
 app.get('/api/days', async () => state.days);
