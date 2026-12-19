@@ -129,7 +129,7 @@ export class Dollhouse {
       g.position.set(x, 0, z);
       this.scene.add(g);
     });
-    // Dabba-nagar: the moving boxes, shrinking as days pass (scaled in update).
+    // Box City: the moving boxes, shrinking as days pass (scaled in update).
     this.scene.add(box(0.9, 0.9, 0.9, 0xc9a06b, -1.6, 0.5, -0.6));
     this.scene.add(box(0.7, 0.7, 0.7, 0xb98f57, -0.7, 0.4, -0.4));
 

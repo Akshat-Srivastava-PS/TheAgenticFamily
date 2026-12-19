@@ -4,8 +4,8 @@ import type { AgentId } from '../engine/types.js';
 /**
  * Realistic family voices.
  *
- * Primary: server-synthesized neural audio (POST /api/tts — Edge Hindi
- * neural voices, Piper fallback server-side), played through WebAudio
+ * Primary: server-synthesized neural audio (POST /api/tts — Edge en-IN
+ * neural voices Neerja/Prabhat, Piper fallback server-side), played through WebAudio
  * so bubble/caption timing syncs to the ACTUAL audio duration, and so
  * the audio can be captured for session recording / streaming via
  * getVoicesStream() (speechSynthesis audio cannot be captured).

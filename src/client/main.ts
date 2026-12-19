@@ -1,4 +1,5 @@
-import { linePlaybackSeconds, NATURAL_PAUSE_MS, resyncDropCount } from '../engine/playback.js';
+import { linePlaybackSeconds, NATURAL_PAUSE_MS } from '../engine/playback.js';
+import { LineQueue, lineKey } from './queue.js';
 import type { AgentId, FamilyState, Utterance } from '../engine/types.js';
 import { Dollhouse } from './scene.js';
 import {
@@ -51,8 +52,7 @@ function escapeHtml(text: string): string {
 // While one speaks, the other two visibly listen (scene orientation) and
 // the next speaker's listening thought shows in the thought bubble.
 // Old lines are never replayed.
-const seen = new Set<string>();
-const queue: Utterance[] = [];
+const lineQueue = new LineQueue();
 let currentLine: Utterance | null = null;
 let lineUntil = 0;
 // Synchronized turn unit: bubble appears exactly when audio starts,
@@ -64,9 +64,6 @@ let pauseUntil = 0;
 let gapUntil = 0;
 let thoughtIndex = 0;
 let thoughtUntil = 0;
-let firstRender = true;
-
-const lineKey = (u: Utterance) => u.id ?? `${u.speaker}|${u.hour}|${u.room}|${u.original}`;
 
 function allLines(s: FamilyState): Utterance[] {
   const out: Utterance[] = [];
@@ -81,47 +78,21 @@ function allLines(s: FamilyState): Utterance[] {
 }
 
 function ingest(s: FamilyState): void {
-  const lines = allLines(s);
-  if (firstRender) {
-    // On load, play only the freshest beat (or last few lines) once —
-    // not the whole history.
-    const fresh = lines.filter((u) => u.beat !== undefined && u.beat === s.beatCount);
-    const toPlay = fresh.length ? fresh.slice(-1) : lines.slice(-1);
-    const playKeys = new Set(toPlay.map(lineKey));
-    for (const u of lines) {
-      seen.add(lineKey(u));
-      if (playKeys.has(lineKey(u))) queue.push(u);
-    }
-    firstRender = false;
-    return;
-  }
-  for (const u of lines) {
-    const k = lineKey(u);
-    if (seen.has(k)) continue;
-    seen.add(k);
-    queue.push(u);
-  }
-  // Resync rule: >6 turns behind = stale queue (asleep tab, slow
-  // network). Jump to the newest lines instead of drifting minutes
-  // behind the living house playing old speech.
-  const drop = resyncDropCount(queue.length);
-  if (drop > 0) {
-    queue.splice(0, drop);
-    livingBadge.textContent = '● resynced to the living moment';
-  }
+  // Exactly-once gatekeeper: dedupe by utterance id across polls,
+  // resync drops stay seen, audio starts once per line (queue.ts).
+  const dropped = lineQueue.ingest(allLines(s), s.beatCount);
+  if (dropped > 0) livingBadge.textContent = '● resynced to the living moment';
 }
 
 function revealLineText(u: Utterance): void {
   const speaker = u.speaker === 'world' ? null : u.speaker;
   if (speaker) {
-    speechBubble.innerHTML = `<b>${escapeHtml(state.agents[speaker].name)}</b> ${escapeHtml(u.original)}` +
-      (u.translation && u.translation !== u.original ? `<small>${escapeHtml(u.translation)}</small>` : '');
+    speechBubble.innerHTML = `<b>${escapeHtml(state.agents[speaker].name)}</b> ${escapeHtml(u.original)}`;
     speechBubble.hidden = false;
   } else {
     speechBubble.hidden = true;
   }
-  $('caption').textContent =
-    `${u.original}${u.translation && u.translation !== u.original ? ` — ${u.translation}` : ''}`;
+  $('caption').textContent = u.original;
   document.querySelectorAll('#feed .line').forEach((el) => {
     el.classList.toggle('active', (el as HTMLElement).dataset.key === lineKey(u));
   });
@@ -130,6 +101,9 @@ function revealLineText(u: Utterance): void {
 /** Start this line's audio; bubble/caption reveal at audio START. */
 function startLineAudio(u: Utterance): void {
   if (u.speaker === 'world') return;
+  // Exactly once: toggling voices or a stale async path must never
+  // replay a line whose audio already started.
+  if (!lineQueue.claimAudioStart(u)) return;
   const speaker = u.speaker;
   audioState = 'loading';
   audioLoadingCap = performance.now() + 9_500;
@@ -146,7 +120,7 @@ function startLineAudio(u: Utterance): void {
       if (currentLine !== u) return;
       audioState = 'ended';
       lineUntil = performance.now();
-      pauseUntil = performance.now() + (queue.length > 3 ? 250 : NATURAL_PAUSE_MS);
+      pauseUntil = performance.now() + (lineQueue.length > 3 ? 250 : NATURAL_PAUSE_MS);
     },
   }).then((seconds) => {
     if (currentLine !== u) return;
@@ -165,7 +139,7 @@ function startLineAudio(u: Utterance): void {
       lineUntil = performance.now() + linePlaybackSeconds(u) * 1000;
     }
   });
-  prefetchVoices(queue, state.agents.mike.ageYears);
+  prefetchVoices(lineQueue.peek(), state.agents.mike.ageYears);
 }
 
 function showLine(u: Utterance): void {
@@ -220,12 +194,12 @@ function playbackTick(now: number): void {
   }
   const unitComplete = audioState === 'ended' || audioState === 'none';
   if (unitComplete && now >= lineUntil && now >= gapUntil && now >= pauseUntil) {
-    const next = queue.shift();
+    const next = lineQueue.next();
     if (next) {
       showLine(next);
     } else if (currentLine) {
       // Natural pause; shorter when a backlog is waiting to be heard.
-      gapUntil = now + (queue.length > 3 ? 250 : 900);
+      gapUntil = now + (lineQueue.length > 3 ? 250 : 900);
       // Caught up: no replay. Idle movement + thoughts until the next beat.
       currentLine = null;
       speechBubble.hidden = true;
@@ -238,7 +212,7 @@ function playbackTick(now: number): void {
   }
   livingBadge.textContent = state.paused
     ? '⏸ paused'
-    : queue.length || currentLine
+    : lineQueue.length || currentLine
       ? `● living · beat ${state.beatCount ?? 0}`
       : '● living… next moment soon';
 }
@@ -269,7 +243,7 @@ function render(): void {
     💭 ${escapeHtml(a.thought)}<br/><small>Plan: ${escapeHtml(a.plan)}</small></div>`).join('');
   $('feed').innerHTML = allLines(state).slice(-12).map((u) => `
     <div class="line${currentLine && lineKey(u) === lineKey(currentLine) ? ' active' : ''}" data-key="${escapeHtml(lineKey(u))}"><b>${escapeHtml(u.speaker)}</b> ${escapeHtml(u.original)}
-    <div class="tr">${escapeHtml(u.translation)} <small>(${escapeHtml(u.language)})</small></div></div>`).join('');
+    </div>`).join('');
   const e = state.economy;
   $('economy').innerHTML = `
     Balance <b>${inr(e.balance)}</b><br/>House fund ${inr(e.savedForHouse)} / ${inr(e.savingsGoal)}
@@ -301,13 +275,27 @@ function render(): void {
   if (pauseBtn) pauseBtn.textContent = state.paused ? '▶ Resume' : '⏸ Pause';
 }
 
+let refreshSeq = 0;
+let refreshInFlight = false;
+let refreshQueued = false;
 async function refresh(): Promise<void> {
+  // Poll overlap guard: concurrent polls resolving out of order must
+  // never regress state or re-ingest lines. One in flight; a manual
+  // refresh during it queues exactly one trailing refresh.
+  if (refreshInFlight) { refreshQueued = true; return; }
+  refreshInFlight = true;
+  const seq = ++refreshSeq;
   try {
-    state = await api<FamilyState>('/api/home');
+    const fresh = await api<FamilyState>('/api/home');
+    if (seq !== refreshSeq) return;
+    state = fresh;
     render();
   } catch {
     // Backend waking up (free tier) — keep the scene idling, retry on poll.
     livingBadge.textContent = '● waking the house…';
+  } finally {
+    refreshInFlight = false;
+    if (refreshQueued) { refreshQueued = false; void refresh(); }
   }
 }
 
@@ -344,7 +332,8 @@ function paintVoiceStatus(status: VoiceStatus): void {
 onVoiceStatus(paintVoiceStatus);
 voicesBtn.onclick = async () => {
   const on = await toggleVoices();
-  if (on && currentLine && currentLine.speaker !== 'world' && state) {
+  if (on && currentLine && currentLine.speaker !== 'world' && state
+    && !lineQueue.audioAlreadyStarted(currentLine)) {
     speechBubble.hidden = true;
     $('caption').textContent = '';
     lineUntil = performance.now() + 60_000;
