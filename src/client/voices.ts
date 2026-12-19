@@ -10,34 +10,158 @@ import type { AgentId } from '../engine/types.js';
  * the audio can be captured for session recording / streaming via
  * getVoicesStream() (speechSynthesis audio cannot be captured).
  *
- * Audio for upcoming lines is prefetched while the current line plays,
- * so turns run back-to-back. If synthesis fails (offline, provider
- * down), we fall back to improved speechSynthesis: Devanagari text +
- * a hi-IN voice when the device has one, per-character pitch/rate.
- *
- * Browsers block audio before a user gesture: voices start only after
- * the tap-to-enable button (toggleVoices).
+ * Mobile playback hardening (the "text but no voice" bug class):
+ * - The AudioContext is created AND resumed inside the tap gesture,
+ *   with a silent unlock buffer, and we AWAIT the resume — starting a
+ *   source on a still-suspended context schedules silent audio.
+ * - 'interrupted' (mobile Chrome / iOS, after calls, tab switches,
+ *   screen lock) is handled like 'suspended': re-resume on every
+ *   speak, on visibilitychange/pageshow, and on any later tap while
+ *   enabled-but-blocked.
+ * - A generation token stops async races: a slow fetch for an old line
+ *   can never stop/overlap the line that replaced it.
+ * - Fetch has a timeout; failures fall back to speechSynthesis.
+ * - Status is reported (off/starting/on/blocked) so the UI can show
+ *   "tap again" instead of failing silently.
  */
 
+export type VoiceStatus = 'off' | 'starting' | 'on' | 'blocked';
+
 let enabled = false;
+let status: VoiceStatus = 'off';
 let ctx: AudioContext | null = null;
 let master: GainNode | null = null;
 let captureDest: MediaStreamAudioDestinationNode | null = null;
 let currentSource: AudioBufferSourceNode | null = null;
+let speakGeneration = 0;
+const statusListeners = new Set<(s: VoiceStatus) => void>();
 
 export const voicesEnabled = () => enabled;
+export const voiceStatus = () => status;
+export function onVoiceStatus(cb: (s: VoiceStatus) => void): void {
+  statusListeners.add(cb);
+  cb(status);
+}
+function setStatus(next: VoiceStatus): void {
+  if (status === next) return;
+  status = next;
+  for (const cb of statusListeners) cb(status);
+}
 
 function ensureContext(): AudioContext {
   if (!ctx) {
-    ctx = new AudioContext();
+    const AC = window.AudioContext
+      ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    ctx = new AC!();
     master = ctx.createGain();
     master.gain.value = 1;
-    master.connect(ctx.destination);
+    // Gentle compression so quiet neural lines stay audible on phones.
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -24;
+    comp.ratio.value = 4;
+    master.connect(comp);
+    comp.connect(ctx.destination);
     captureDest = ctx.createMediaStreamDestination();
     master.connect(captureDest);
+    ctx.onstatechange = () => {
+      if (!enabled) return;
+      setStatus(ctx!.state === 'running' ? 'on' : 'blocked');
+    };
   }
-  if (ctx.state === 'suspended') void ctx.resume();
   return ctx;
+}
+
+/**
+ * Resume and prove the context is actually running. Must be called
+ * from a user gesture for the first unlock; later calls recover from
+ * 'interrupted'/'suspended'. Returns true when audio can be heard.
+ */
+export async function resumeAudio(): Promise<boolean> {
+  const audioCtx = ensureContext();
+  if (audioCtx.state !== 'running') {
+    try {
+      await Promise.race([
+        audioCtx.resume(),
+        new Promise((r) => setTimeout(r, 1500)),
+      ]);
+    } catch { /* fall through to state check */ }
+  }
+  if (audioCtx.state === 'running') {
+    if (enabled) setStatus('on');
+    return true;
+  }
+  if (enabled) setStatus('blocked');
+  return false;
+}
+
+/** Silent buffer played inside the tap gesture to unlock mobile audio. */
+function unlockWithSilentBuffer(): void {
+  const audioCtx = ensureContext();
+  try {
+    const buffer = audioCtx.createBuffer(1, 1, 22050);
+    const source = audioCtx.createBufferSource();
+    source.buffer = buffer;
+    source.connect(master!);
+    source.start(0);
+  } catch { /* resume() below is the real unlock */ }
+}
+
+/**
+ * Toggle voices. Enabling happens inside the tap gesture: create,
+ * unlock, await resume. If the browser still refuses, status becomes
+ * 'blocked' and the UI tells the user to tap again.
+ */
+export async function toggleVoices(): Promise<boolean> {
+  if (enabled && status === 'blocked') {
+    // A tap while blocked is a retry, not a mute.
+    unlockWithSilentBuffer();
+    await resumeAudio();
+    return enabled;
+  }
+  enabled = !enabled;
+  try { localStorage.setItem('agentic-family-voices', enabled ? 'on' : 'off'); } catch { /* private mode */ }
+  if (enabled) {
+    setStatus('starting');
+    unlockWithSilentBuffer();
+    const ok = await resumeAudio();
+    if (!ok) setStatus('blocked');
+    // Warm speechSynthesis voices list (Android populates async).
+    if ('speechSynthesis' in window) speechSynthesis.getVoices();
+  } else {
+    stopSpeaking();
+    setStatus('off');
+  }
+  return enabled;
+}
+
+/** True if the user had voices on before a refresh (needs one tap). */
+export function voicesWereOn(): boolean {
+  try { return localStorage.getItem('agentic-family-voices') === 'on'; } catch { return false; }
+}
+
+// Recover from interruptions: tab switch, screen lock, phone call.
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && enabled) void resumeAudio();
+  });
+  window.addEventListener('pageshow', () => {
+    if (enabled) void resumeAudio();
+  });
+  // Desktop Chrome/Safari: refocusing the window, or switching output
+  // device (headphones/Bluetooth), can suspend/interrupt the context.
+  window.addEventListener('focus', () => {
+    if (enabled) void resumeAudio();
+  });
+  navigator.mediaDevices?.addEventListener?.('devicechange', () => {
+    if (enabled) void resumeAudio();
+  });
+  // Any tap while enabled-but-blocked retries the unlock (gesture).
+  window.addEventListener('pointerdown', () => {
+    if (enabled && status === 'blocked') {
+      unlockWithSilentBuffer();
+      void resumeAudio();
+    }
+  });
 }
 
 /** Stream of the family's voices, for recording/stream mixing. */
@@ -45,14 +169,8 @@ export function getVoicesStream(): MediaStream | null {
   return captureDest?.stream ?? null;
 }
 
-export function toggleVoices(): boolean {
-  enabled = !enabled;
-  if (enabled) ensureContext();
-  else stopSpeaking();
-  return enabled;
-}
-
 export function stopSpeaking(): void {
+  speakGeneration++;
   try { currentSource?.stop(); } catch { /* already stopped */ }
   currentSource = null;
   if ('speechSynthesis' in window) speechSynthesis.cancel();
@@ -68,6 +186,16 @@ const CACHE_MAX = 60;
 const keyOf = (speaker: AgentId, text: string, mikeAge: number) =>
   `${speaker}|${text}|${Math.round(mikeAge * 2) / 2}`;
 
+function decode(bytes: ArrayBuffer): Promise<AudioBuffer> {
+  const audioCtx = ensureContext();
+  // Promise form; callback fallback for older Safari.
+  return audioCtx.decodeAudioData(bytes).catch(
+    () => new Promise<AudioBuffer>((resolve, reject) => {
+      audioCtx.decodeAudioData(bytes.slice(0), resolve, reject);
+    }),
+  );
+}
+
 /** Fetch + decode one line's audio (cached). Null = use fallback voice. */
 export function fetchLineAudio(
   speaker: AgentId,
@@ -80,17 +208,20 @@ export function fetchLineAudio(
   if (existing) return existing;
   const work = (async (): Promise<FetchedAudio | null> => {
     try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 9000);
       const res = await fetch('/api/tts', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ speaker, text, mikeAge, mood }),
-      });
+        signal: controller.signal,
+      }).finally(() => clearTimeout(timer));
       if (!res.ok) return null;
       const playbackRate = Number(res.headers.get('x-tts-playback-rate') ?? 1) || 1;
       const provider = res.headers.get('x-tts-provider') ?? 'server';
       const bytes = await res.arrayBuffer();
       if (bytes.byteLength < 500) return null;
-      const buffer = await ensureContext().decodeAudioData(bytes);
+      const buffer = await decode(bytes);
       return { buffer, playbackRate, provider };
     } catch {
       return null;
@@ -112,20 +243,24 @@ export function prefetchVoices(
   mikeAge = 2,
 ): void {
   if (!enabled) return;
-  for (const line of lines.slice(0, 3)) {
+  for (const line of lines.slice(0, 4)) {
     if (line.speaker === 'viv' || line.speaker === 'bob' || line.speaker === 'mike') {
       void fetchLineAudio(line.speaker, line.original, mikeAge);
     }
   }
 }
 
-function speakFallback(speaker: AgentId, text: string, mikeAge: number, mood: string): number {
+function speakFallback(
+  speaker: AgentId, text: string, mikeAge: number, mood: string,
+  hooks: SpeakHooks = {},
+): number {
   if (!('speechSynthesis' in window)) return 0;
   const plan = voicePlan(speaker, text, mikeAge, mood);
   const utter = new SpeechSynthesisUtterance(plan.spokenText);
   utter.lang = plan.synthLang;
   utter.pitch = plan.synthPitch;
   utter.rate = plan.synthRate;
+  utter.volume = 1;
   const voices = speechSynthesis.getVoices();
   utter.voice =
     voices.find((v) => v.lang.toLowerCase() === plan.synthLang.toLowerCase()) ??
@@ -133,35 +268,69 @@ function speakFallback(speaker: AgentId, text: string, mikeAge: number, mood: st
     voices.find((v) => /hi|hindi/i.test(`${v.lang} ${v.name}`)) ??
     voices.find((v) => v.lang.startsWith('en')) ??
     null;
+  const seconds = Math.max(1.5, plan.spokenText.split(/\s+/).length / 2.2);
+  utter.onstart = () => hooks.onStart?.(seconds);
+  utter.onend = () => hooks.onEnd?.();
+  utter.onerror = () => hooks.onEnd?.();
   speechSynthesis.cancel();
+  speechSynthesis.resume();
   speechSynthesis.speak(utter);
-  // Rough duration estimate for bubble sync.
-  return Math.max(1.5, plan.spokenText.split(/\s+/).length / 2.2);
+  // Some Android builds never fire onstart; don't leave bubble hidden.
+  setTimeout(() => hooks.onStart?.(seconds), 600);
+  return seconds;
 }
 
 /**
- * Speak one line. Resolves with the audio duration in seconds (actual
- * decoded duration for server audio) so the caller can hold the speech
- * bubble/caption exactly as long as the voice plays. Resolves 0 when
- * voices are off.
+ * Speak one line. Resolves when playback STARTS, with the audio
+ * duration in seconds (actual decoded duration for server audio), so
+ * the caller holds the bubble from now for exactly that long.
+ * A newer speak()/stopSpeaking() supersedes a still-fetching line:
+ * the stale one resolves 0 and never plays over the current line.
  */
+export interface SpeakHooks {
+  /** Fired exactly when audio starts; bubble/caption appear then. */
+  onStart?: (durationSeconds: number) => void;
+  /** Fired when audio actually ends; next line may follow. */
+  onEnd?: () => void;
+}
+
 export async function speak(
   speaker: AgentId,
   text: string,
   mikeAge = 2,
   mood = '',
+  hooks: SpeakHooks = {},
 ): Promise<number> {
   if (!enabled) return 0;
-  stopSpeaking();
+  const generation = ++speakGeneration;
+  try { currentSource?.stop(); } catch { /* already stopped */ }
+  currentSource = null;
+  if ('speechSynthesis' in window) speechSynthesis.cancel();
+
   const fetched = await fetchLineAudio(speaker, text, mikeAge, mood);
-  if (!enabled) return 0;
-  if (!fetched) return speakFallback(speaker, text, mikeAge, mood);
+  if (!enabled || generation !== speakGeneration) return 0;
+  if (!fetched) return speakFallback(speaker, text, mikeAge, mood, hooks);
+
+  // Re-resume right before starting: contexts get interrupted by
+  // calls/locks/tab switches between turns.
+  const running = await resumeAudio();
+  if (!enabled || generation !== speakGeneration) return 0;
+  if (!running) {
+    // WebAudio blocked: try the device voice rather than silence.
+    return speakFallback(speaker, text, mikeAge, mood, hooks);
+  }
   const audioCtx = ensureContext();
   const source = audioCtx.createBufferSource();
   source.buffer = fetched.buffer;
   source.playbackRate.value = fetched.playbackRate;
   source.connect(master!);
   currentSource = source;
+  const seconds = fetched.buffer.duration / fetched.playbackRate;
+  source.onended = () => {
+    if (currentSource === source) currentSource = null;
+    hooks.onEnd?.();
+  };
   source.start();
-  return fetched.buffer.duration / fetched.playbackRate;
+  hooks.onStart?.(seconds);
+  return seconds;
 }

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { deriveSceneEffects, type SceneEffects } from '../engine/events.js';
 import type { AgentId, FamilyState, Room } from '../engine/types.js';
 
 /**
@@ -28,11 +29,11 @@ function box(w: number, h: number, d: number, color: number, x = 0, y = 0, z = 0
   return mesh;
 }
 
-function character(id: AgentId, scale: number): THREE.Group {
+function character(id: AgentId, scale: number, outfit?: number): THREE.Group {
   const g = new THREE.Group();
   const body = new THREE.Mesh(
     new THREE.CapsuleGeometry(0.32, 0.75, 6, 14),
-    new THREE.MeshStandardMaterial({ color: OUTFIT[id], roughness: 0.7 }),
+    new THREE.MeshStandardMaterial({ color: outfit ?? OUTFIT[id], roughness: 0.7 }),
   );
   body.position.y = 0.85; body.castShadow = true;
   const head = new THREE.Mesh(
@@ -46,7 +47,7 @@ function character(id: AgentId, scale: number): THREE.Group {
   );
   hair.position.y = 1.76;
   const armGeo = new THREE.CapsuleGeometry(0.11, 0.55, 4, 10);
-  const armMat = new THREE.MeshStandardMaterial({ color: OUTFIT[id], roughness: 0.7 });
+  const armMat = new THREE.MeshStandardMaterial({ color: outfit ?? OUTFIT[id], roughness: 0.7 });
   const armL = new THREE.Group(); const armR = new THREE.Group();
   const meshL = new THREE.Mesh(armGeo, armMat); meshL.position.y = -0.34; meshL.castShadow = true;
   const meshR = new THREE.Mesh(armGeo, armMat); meshR.position.y = -0.34; meshR.castShadow = true;
@@ -72,6 +73,15 @@ export class Dollhouse {
   private listeners: AgentId[] = [];
   private rain: THREE.Points | null = null;
   private clock = new THREE.Clock();
+  private ambient = new THREE.AmbientLight(0xfff2e0, 0.85);
+  private fx: SceneEffects | null = null;
+  private visitorGroup = new THREE.Group();
+  private visitorKey = '';
+  private decorGroup = new THREE.Group();
+  private propGroup = new THREE.Group();
+  private propKey = '';
+  private candle = new THREE.PointLight(0xffb45e, 0, 9, 1.6);
+  private candleFlames: THREE.Mesh[] = [];
 
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
@@ -81,7 +91,7 @@ export class Dollhouse {
     this.camera.position.set(11, 11, 11);
     this.camera.lookAt(0.6, 0, 0);
 
-    this.scene.add(new THREE.AmbientLight(0xfff2e0, 0.85));
+    this.scene.add(this.ambient);
     this.sun.position.set(8, 14, 6);
     this.sun.castShadow = true;
     this.scene.add(this.sun);
@@ -145,6 +155,23 @@ export class Dollhouse {
     this.rain.visible = false;
     this.scene.add(this.rain);
 
+    // God-mode surroundings: visitor figures, decorations, props, candles.
+    this.scene.add(this.visitorGroup, this.decorGroup, this.propGroup);
+    this.candle.position.set(0.4, 1.6, -1.2);
+    this.scene.add(this.candle);
+    for (const [x, z] of [[-0.3, -1.4], [0.4, -1.1], [1.1, -1.4]] as const) {
+      const stick = box(0.09, 0.42, 0.09, 0xf5ead2, x, 0.85, z);
+      const flame = new THREE.Mesh(
+        new THREE.SphereGeometry(0.09, 12, 10),
+        new THREE.MeshBasicMaterial({ color: 0xffc46b }),
+      );
+      flame.position.set(x, 1.14, z);
+      flame.visible = false;
+      this.candleFlames.push(flame);
+      this.scene.add(stick, flame);
+    }
+    this.buildDecorations();
+
     const resize = () => {
       const parent = canvas.parentElement!;
       const w = parent.clientWidth, h = parent.clientHeight;
@@ -183,7 +210,34 @@ export class Dollhouse {
     this.sun.intensity = 0.25 + daylight * 2.2;
     this.sun.color.setHSL(0.09 + daylight * 0.04, 0.65, 0.55 + daylight * 0.15);
     this.scene.background = new THREE.Color().setHSL(0.62, 0.45, 0.08 + daylight * 0.5);
-    if (this.rain) this.rain.visible = /rain/.test(state.weather);
+    // God-mode surroundings reshape the scene from active event arcs.
+    const fx = deriveSceneEffects(state);
+    this.fx = fx;
+    if (this.rain) {
+      this.rain.visible = fx.raining;
+      (this.rain.material as THREE.PointsMaterial).size = fx.storm ? 0.11 : 0.07;
+    }
+    if (fx.powerCut) {
+      // Lights out: dim sun/ambient, candle glow takes over (flicker in loop).
+      this.sun.intensity = Math.min(this.sun.intensity, 0.18);
+      this.ambient.intensity = 0.22;
+      this.scene.background = new THREE.Color(0x14101e);
+    } else {
+      this.ambient.intensity = 0.85;
+    }
+    this.candleFlames.forEach((f) => { f.visible = fx.powerCut; });
+    if (!fx.powerCut) this.candle.intensity = 0;
+    this.decorGroup.visible = fx.decorations;
+    const vKey = fx.visitors.map((v) => v.name).join('|');
+    if (vKey !== this.visitorKey) {
+      this.visitorKey = vKey;
+      this.buildVisitors(fx);
+    }
+    const pKey = fx.props.map((p) => `${p.kind}:${p.label}`).join('|');
+    if (pKey !== this.propKey) {
+      this.propKey = pKey;
+      this.buildProps(fx);
+    }
     void t;
   }
 
@@ -215,6 +269,95 @@ export class Dollhouse {
     v.y += 2.25 * group.scale.x;
     v.project(this.camera);
     return { x: (v.x + 1) / 2, y: (1 - v.y) / 2 };
+  }
+
+  private buildVisitors(fx: SceneEffects): void {
+    this.visitorGroup.clear();
+    const outfits = [0x7a4a9c, 0x2e8b74, 0xb5541e, 0x546e7a];
+    fx.visitors.forEach((visitor, i) => {
+      const figure = character('viv', 0.97, outfits[i % outfits.length]);
+      const [x, z] = ROOM_POS[visitor.room];
+      figure.position.set(x - 1.3 + i * 1.1, 0.1, z + 1.15);
+      // Name label sprite above the visitor's head.
+      const canvas = document.createElement('canvas');
+      canvas.width = 256; canvas.height = 64;
+      const g = canvas.getContext('2d')!;
+      g.fillStyle = 'rgba(20,14,10,0.78)';
+      g.beginPath(); g.roundRect(28, 8, 200, 48, 24); g.fill();
+      g.fillStyle = '#ffd9a0';
+      g.font = 'bold 30px system-ui, sans-serif';
+      g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillText(visitor.name, 128, 34);
+      const label = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: new THREE.CanvasTexture(canvas), transparent: true, depthTest: false,
+      }));
+      label.scale.set(1.7, 0.42, 1);
+      label.position.y = 2.45;
+      figure.add(label);
+      this.visitorGroup.add(figure);
+    });
+  }
+
+  private buildDecorations(): void {
+    const colours = [0xe74c3c, 0xf2b134, 0x2e8b74, 0x3f6fb5, 0xd95f76, 0x9b59b6];
+    // Bunting across the living room + balloons in corners.
+    for (let i = 0; i < 14; i++) {
+      const flag = box(0.34, 0.44, 0.04, colours[i % colours.length],
+        -3.4 + i * 0.55, 2.75 - Math.sin((i / 13) * Math.PI) * 0.35, -3.6);
+      flag.rotation.z = (i % 2 ? 1 : -1) * 0.18;
+      this.decorGroup.add(flag);
+      const flag2 = box(0.34, 0.44, 0.04, colours[(i + 3) % colours.length],
+        -3.4 + i * 0.55, 2.75 - Math.sin((i / 13) * Math.PI) * 0.35, 0.6);
+      this.decorGroup.add(flag2);
+    }
+    for (const [x, z, c] of [[-1.6, -3.4, 0xe74c3c], [2.2, -3.4, 0xf2b134], [6.2, 3.8, 0x2e8b74], [-6, 3.8, 0xd95f76]] as const) {
+      const balloon = new THREE.Mesh(
+        new THREE.SphereGeometry(0.34, 18, 14),
+        new THREE.MeshStandardMaterial({ color: c, roughness: 0.35 }),
+      );
+      balloon.scale.y = 1.18;
+      balloon.position.set(x, 2.35, z);
+      this.decorGroup.add(balloon);
+    }
+    this.decorGroup.visible = false;
+  }
+
+  private buildProps(fx: SceneEffects): void {
+    this.propGroup.clear();
+    fx.props.forEach((prop, i) => {
+      const [x, z] = ROOM_POS[prop.room];
+      const g = new THREE.Group();
+      if (prop.kind === 'pet') {
+        const body = new THREE.Mesh(
+          new THREE.CapsuleGeometry(0.2, 0.42, 5, 12),
+          new THREE.MeshStandardMaterial({ color: 0xb07a45, roughness: 0.8 }),
+        );
+        body.rotation.z = Math.PI / 2;
+        body.position.y = 0.34;
+        const head = new THREE.Mesh(
+          new THREE.SphereGeometry(0.21, 18, 14),
+          new THREE.MeshStandardMaterial({ color: 0xc08a52, roughness: 0.8 }),
+        );
+        head.position.set(0.42, 0.52, 0);
+        const earL = box(0.09, 0.2, 0.05, 0x8a5a30, 0.36, 0.72, -0.12);
+        const earR = box(0.09, 0.2, 0.05, 0x8a5a30, 0.36, 0.72, 0.12);
+        const tail = box(0.3, 0.07, 0.07, 0x8a5a30, -0.48, 0.5, 0);
+        tail.rotation.z = 0.7;
+        const bowl = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.2, 0.14, 0.1, 16),
+          new THREE.MeshStandardMaterial({ color: 0x3f6fb5, roughness: 0.5 }),
+        );
+        bowl.position.set(0.75, 0.16, 0.35);
+        g.add(body, head, earL, earR, tail, bowl);
+      } else {
+        // Gift/object: a bright box with a ribbon cross.
+        g.add(box(0.72, 0.6, 0.72, 0xd95f76, 0, 0.4, 0));
+        g.add(box(0.78, 0.12, 0.2, 0xf2b134, 0, 0.72, 0));
+        g.add(box(0.2, 0.12, 0.78, 0xf2b134, 0, 0.72, 0));
+      }
+      g.position.set(x + 1.35 - i * 1.15, 0.1, z + 1.25);
+      this.propGroup.add(g);
+    });
   }
 
   private loop = (): void => {
@@ -265,12 +408,17 @@ export class Dollhouse {
       const talking = id === this.speaking;
       const listening = !!this.speaking && !talking;
       // Attentive nod while listening; upright otherwise.
-      group.rotation.x = listening && !moving
-        ? Math.max(0, Math.sin(time * 2.2 + group.position.x)) * 0.09
-        : 0;
-      group.position.y = 0.1
-        + (moving ? Math.abs(Math.sin(time * 10)) * 0.09 : Math.sin(time * 1.9 + group.position.x * 2) * 0.025)
-        + (talking ? Math.abs(Math.sin(time * 6)) * 0.05 : 0);
+      const sick = this.fx?.sickAgent === id;
+      group.rotation.x = sick
+        ? -1.25 // lying down resting
+        : listening && !moving
+          ? Math.max(0, Math.sin(time * 2.2 + group.position.x)) * 0.09
+          : 0;
+      group.position.y = sick
+        ? 0.55
+        : 0.1
+          + (moving ? Math.abs(Math.sin(time * 10)) * 0.09 : Math.sin(time * 1.9 + group.position.x * 2) * 0.025)
+          + (talking ? Math.abs(Math.sin(time * 6)) * 0.05 : 0);
       const armL = group.getObjectByName('armL');
       const armR = group.getObjectByName('armR');
       if (armL && armR) {
@@ -290,6 +438,17 @@ export class Dollhouse {
         }
       }
     }
+    if (this.fx?.powerCut) {
+      this.candle.intensity = 14 + Math.sin(time * 11) * 2.5 + Math.sin(time * 23) * 1.5;
+      this.candleFlames.forEach((f, i) => {
+        f.scale.set(1, 1.25 + Math.sin(time * 13 + i * 2) * 0.25, 1);
+      });
+    }
+    // Visitors idle in the living room, gently swaying/nodding.
+    this.visitorGroup.children.forEach((v, i) => {
+      v.position.y = 0.1 + Math.sin(time * 1.7 + i * 2.1) * 0.03;
+      v.rotation.y = Math.sin(time * 0.5 + i) * 0.45;
+    });
     if (this.rain?.visible) {
       const pos = this.rain.geometry.getAttribute('position') as THREE.BufferAttribute;
       for (let i = 0; i < pos.count; i++) {

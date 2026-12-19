@@ -56,3 +56,19 @@ button.tap-voices { background:var(--accent); color:#2a1c12; font-weight:700; bo
 #living-badge { position:absolute; top:12px; right:12px; z-index:6; background:rgba(0,0,0,.55);
   color:#ffd9a0; padding:.25rem .7rem; border-radius:999px; font-size:.8rem; pointer-events:none; }
 body.stream #living-badge { display:none; }
+
+/* God-mode event arcs + voice status */
+#event-banner { position:absolute; top:12px; left:50%; transform:translateX(-50%); z-index:7;
+  max-width:92%; background:rgba(74,44,10,.92); color:#ffe3b3; border:1px solid #ffb454;
+  padding:.4rem .9rem; border-radius:999px; font-size:.85rem; text-align:center; pointer-events:none; }
+#event-banner:empty { display:none; }
+#voice-status { position:absolute; bottom:12px; right:12px; z-index:7; background:rgba(0,0,0,.6);
+  color:#ffd9a0; padding:.3rem .7rem; border-radius:999px; font-size:.8rem; pointer-events:none; }
+#voice-status.blocked { background:#7a1f1f; color:#fff; }
+.event-arc { margin:.6rem 0; padding:.6rem; background:#2c2119; border-radius:10px; }
+.event-arc .phase { color:var(--accent); text-transform:capitalize; }
+.event-arc small { color:var(--muted); display:block; margin:.25rem 0; }
+.event-arc button { padding:.25rem .7rem; font-size:.8rem; }
+select { width:100%; padding:.55rem; border-radius:8px; border:1px solid #57432f;
+  background:#171210; color:var(--text); margin-bottom:.5rem; }
+#whisper-state { color:var(--muted); margin-top:.4rem; font-size:.88rem; }

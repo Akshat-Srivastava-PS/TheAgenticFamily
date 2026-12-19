@@ -1,7 +1,10 @@
-import { linePlaybackSeconds } from '../engine/playback.js';
+import { linePlaybackSeconds, NATURAL_PAUSE_MS, resyncDropCount } from '../engine/playback.js';
 import type { AgentId, FamilyState, Utterance } from '../engine/types.js';
 import { Dollhouse } from './scene.js';
-import { getVoicesStream, prefetchVoices, speak, toggleVoices, voicesEnabled } from './voices.js';
+import {
+  getVoicesStream, onVoiceStatus, prefetchVoices, speak, toggleVoices,
+  voicesEnabled, voicesWereOn, type VoiceStatus,
+} from './voices.js';
 import './styles.css';
 
 const $ = (id: string) => document.getElementById(id)!;
@@ -21,7 +24,12 @@ thoughtBubble.hidden = true;
 const livingBadge = document.createElement('div');
 livingBadge.id = 'living-badge';
 livingBadge.textContent = '● living…';
-stage.append(speechBubble, thoughtBubble, livingBadge);
+const eventBanner = document.createElement('div');
+eventBanner.id = 'event-banner';
+const voiceStatusEl = document.createElement('div');
+voiceStatusEl.id = 'voice-status';
+voiceStatusEl.textContent = '🔇 voices off';
+stage.append(speechBubble, thoughtBubble, livingBadge, eventBanner, voiceStatusEl);
 
 function placeBubble(el: HTMLDivElement, id: AgentId, liftPx: number): void {
   const pos = house.screenPosition(id);
@@ -47,6 +55,12 @@ const seen = new Set<string>();
 const queue: Utterance[] = [];
 let currentLine: Utterance | null = null;
 let lineUntil = 0;
+// Synchronized turn unit: bubble appears exactly when audio starts,
+// stays for the audio's actual duration, next line only after audio
+// ends + natural pause. Text never runs ahead of voice.
+let audioState: 'none' | 'loading' | 'playing' | 'ended' = 'none';
+let audioLoadingCap = 0; // give up waiting for audio after this
+let pauseUntil = 0;
 let gapUntil = 0;
 let thoughtIndex = 0;
 let thoughtUntil = 0;
@@ -87,8 +101,71 @@ function ingest(s: FamilyState): void {
     seen.add(k);
     queue.push(u);
   }
-  // If a tab was asleep for a long while, skip ahead instead of marathoning.
-  if (queue.length > 18) queue.splice(0, queue.length - 18);
+  // Resync rule: >6 turns behind = stale queue (asleep tab, slow
+  // network). Jump to the newest lines instead of drifting minutes
+  // behind the living house playing old speech.
+  const drop = resyncDropCount(queue.length);
+  if (drop > 0) {
+    queue.splice(0, drop);
+    livingBadge.textContent = '● resynced to the living moment';
+  }
+}
+
+function revealLineText(u: Utterance): void {
+  const speaker = u.speaker === 'world' ? null : u.speaker;
+  if (speaker) {
+    speechBubble.innerHTML = `<b>${escapeHtml(state.agents[speaker].name)}</b> ${escapeHtml(u.original)}` +
+      (u.translation && u.translation !== u.original ? `<small>${escapeHtml(u.translation)}</small>` : '');
+    speechBubble.hidden = false;
+  } else {
+    speechBubble.hidden = true;
+  }
+  $('caption').textContent =
+    `${u.original}${u.translation && u.translation !== u.original ? ` — ${u.translation}` : ''}`;
+  document.querySelectorAll('#feed .line').forEach((el) => {
+    el.classList.toggle('active', (el as HTMLElement).dataset.key === lineKey(u));
+  });
+}
+
+/** Start this line's audio; bubble/caption reveal at audio START. */
+function startLineAudio(u: Utterance): void {
+  if (u.speaker === 'world') return;
+  const speaker = u.speaker;
+  audioState = 'loading';
+  audioLoadingCap = performance.now() + 9_500;
+  let revealed = false;
+  void speak(speaker, u.original, state.agents.mike.ageYears, state.agents[speaker].mood, {
+    onStart: (seconds) => {
+      if (currentLine !== u || revealed) return;
+      revealed = true;
+      audioState = 'playing';
+      revealLineText(u); // text and voice begin together
+      lineUntil = performance.now() + seconds * 1000;
+    },
+    onEnd: () => {
+      if (currentLine !== u) return;
+      audioState = 'ended';
+      lineUntil = performance.now();
+      pauseUntil = performance.now() + (queue.length > 3 ? 250 : NATURAL_PAUSE_MS);
+    },
+  }).then((seconds) => {
+    if (currentLine !== u) return;
+    if (seconds === 0 && !revealed) {
+      // Audio unavailable/blocked: show text, keep the turn moving.
+      revealed = true;
+      audioState = 'none';
+      revealLineText(u);
+      lineUntil = performance.now() + linePlaybackSeconds(u) * 1000;
+    }
+  }).catch(() => {
+    if (currentLine === u && !revealed) {
+      revealed = true;
+      audioState = 'none';
+      revealLineText(u);
+      lineUntil = performance.now() + linePlaybackSeconds(u) * 1000;
+    }
+  });
+  prefetchVoices(queue, state.agents.mike.ageYears);
 }
 
 function showLine(u: Utterance): void {
@@ -105,30 +182,18 @@ function showLine(u: Utterance): void {
     thoughtBubble.innerHTML = `💭 <b>${escapeHtml(a.name)}</b> ${escapeHtml(a.thought)}`;
     thoughtBubble.hidden = false;
   }
-  if (speaker) {
-    speechBubble.innerHTML = `<b>${escapeHtml(state.agents[speaker].name)}</b> ${escapeHtml(u.original)}` +
-      (u.translation && u.translation !== u.original ? `<small>${escapeHtml(u.translation)}</small>` : '');
-    speechBubble.hidden = false;
-  } else {
-    speechBubble.hidden = true;
-  }
-  $('caption').textContent =
-    `${u.original}${u.translation && u.translation !== u.original ? ` — ${u.translation}` : ''}`;
-  document.querySelectorAll('#feed .line').forEach((el) => {
-    el.classList.toggle('active', (el as HTMLElement).dataset.key === lineKey(u));
-  });
-  lineUntil = performance.now() + linePlaybackSeconds(u) * 1000;
+  pauseUntil = 0;
   if (speaker && voicesEnabled()) {
-    // Server neural audio; hold the bubble for the ACTUAL audio duration.
-    const shownAt = performance.now();
-    void speak(speaker, u.original, state.agents.mike.ageYears, state.agents[speaker].mood)
-      .then((seconds) => {
-        if (seconds > 0 && currentLine === u) {
-          lineUntil = Math.max(lineUntil, shownAt + seconds * 1000 + 350);
-        }
-      });
-    // Prefetch the next lines' audio while this one plays.
-    prefetchVoices(queue, state.agents.mike.ageYears);
+    // Bubble stays hidden until the voice actually starts — no
+    // text-ahead-of-voice drift. Listening pose shows meanwhile.
+    speechBubble.hidden = true;
+    $('caption').textContent = '';
+    lineUntil = performance.now() + 60_000; // governed by audio events
+    startLineAudio(u);
+  } else {
+    audioState = 'none';
+    revealLineText(u);
+    lineUntil = performance.now() + linePlaybackSeconds(u) * 1000;
   }
 }
 
@@ -145,12 +210,22 @@ function playbackTick(now: number): void {
   const thinker = AGENTS[thoughtIndex];
   placeBubble(thoughtBubble, thinker, currentLine?.speaker === thinker ? 118 : 64);
 
-  if (now >= lineUntil && now >= gapUntil) {
+  // Advance only when the synchronized unit completes: audio ended
+  // (or text-only estimate elapsed) + natural pause. A loading line
+  // whose audio never arrives falls back to text after the cap.
+  if (audioState === 'loading' && now > audioLoadingCap && currentLine) {
+    audioState = 'none';
+    revealLineText(currentLine);
+    lineUntil = now + linePlaybackSeconds(currentLine) * 1000;
+  }
+  const unitComplete = audioState === 'ended' || audioState === 'none';
+  if (unitComplete && now >= lineUntil && now >= gapUntil && now >= pauseUntil) {
     const next = queue.shift();
     if (next) {
       showLine(next);
     } else if (currentLine) {
-      gapUntil = now + 900; // natural pause between turns
+      // Natural pause; shorter when a backlog is waiting to be heard.
+      gapUntil = now + (queue.length > 3 ? 250 : 900);
       // Caught up: no replay. Idle movement + thoughts until the next beat.
       currentLine = null;
       speechBubble.hidden = true;
@@ -206,6 +281,22 @@ function render(): void {
     `<div><b>${escapeHtml(l.word)}</b> — ${escapeHtml(l.meaning)} <small>(coined by ${escapeHtml(l.coinedBy)}, day ${l.day})</small></div>`).join('');
   $('queued').textContent = state.queuedEvents.length
     ? `Queued for the next beat: ${state.queuedEvents.join(' · ')}` : '';
+  const arcs = state.activeEvents ?? [];
+  eventBanner.textContent = arcs.length
+    ? arcs.map((e) => `⚡ ${e.description} · ${e.phase}`).join('   ')
+    : '';
+  $('active-events').innerHTML = arcs.length
+    ? arcs.map((e) => `
+      <div class="event-arc"><b>${escapeHtml(e.description)}</b>
+      <span class="phase">${escapeHtml(e.kind)} · ${escapeHtml(e.phase)}</span>
+      <div class="bar"><i style="width:${Math.min(100, (e.turnsElapsed / Math.max(1, e.durationTurns)) * 100)}%"></i></div>
+      <small>${escapeHtml(e.effects.join(' · '))} · turn ${e.turnsElapsed}/${e.durationTurns}</small>
+      <button data-resolve="${escapeHtml(e.id)}">End event</button></div>`).join('')
+    : '<small>No active events. Drop one above — surroundings and conversation will adapt.</small>';
+  const ws = state.whisperState;
+  $('whisper-state').textContent = ws && ws.turnsLeft > 0
+    ? `Whispering to ${state.agents[ws.agent].name}: "${ws.text}" (${ws.turnsLeft} turns left)`
+    : '';
   const pauseBtn = $('pause');
   if (pauseBtn) pauseBtn.textContent = state.paused ? '▶ Resume' : '⏸ Pause';
 }
@@ -230,27 +321,57 @@ if (pauseBtn) {
   };
 }
 
-// Voices need a user gesture (browser autoplay policy) — make it obvious.
+// Voices need a user gesture (browser autoplay policy) — make state
+// visible: off / starting / on / blocked-tap-again, never silent failure.
 const voicesBtn = $('voices');
-voicesBtn.textContent = '🔊 Tap for voices';
-voicesBtn.classList.add('tap-voices');
-voicesBtn.onclick = () => {
-  const on = toggleVoices();
-  voicesBtn.textContent = on ? '🔇 Mute voices' : '🔊 Tap for voices';
-  voicesBtn.classList.toggle('tap-voices', !on);
+function paintVoiceStatus(status: VoiceStatus): void {
+  const label: Record<VoiceStatus, string> = {
+    off: voicesWereOn() ? '🔊 Tap to resume voices' : '🔊 Tap for voices',
+    starting: '🔊 Starting voices…',
+    on: '🔇 Mute voices',
+    blocked: '🔇 Voices blocked — tap again',
+  };
+  voicesBtn.textContent = label[status];
+  voicesBtn.classList.toggle('tap-voices', status !== 'on');
+  voiceStatusEl.textContent = {
+    off: '🔇 voices off',
+    starting: '🔊 voices starting…',
+    on: '🔊 voices on',
+    blocked: '⚠️ voices blocked — tap the button',
+  }[status];
+  voiceStatusEl.classList.toggle('blocked', status === 'blocked');
+}
+onVoiceStatus(paintVoiceStatus);
+voicesBtn.onclick = async () => {
+  const on = await toggleVoices();
   if (on && currentLine && currentLine.speaker !== 'world' && state) {
-    const line = currentLine;
-    void speak(line.speaker as 'viv' | 'bob' | 'mike', line.original, state.agents.mike.ageYears)
-      .then((seconds) => {
-        if (seconds > 0) lineUntil = Math.max(lineUntil, performance.now() + seconds * 1000);
-      });
-    prefetchVoices(queue, state.agents.mike.ageYears);
+    speechBubble.hidden = true;
+    $('caption').textContent = '';
+    lineUntil = performance.now() + 60_000;
+    startLineAudio(currentLine);
   }
 };
 $('event-send').onclick = async () => {
   const input = $('event-input') as HTMLInputElement;
   if (!input.value.trim()) return;
-  await api('/api/events', { event: input.value.trim() });
+  const event = input.value.trim();
+  input.value = '';
+  // Immediate visible feedback, then the server state confirms it.
+  eventBanner.textContent = `⚡ ${event} · arrival`;
+  await api('/api/events', { event });
+  await refresh();
+};
+$('active-events').addEventListener('click', async (ev) => {
+  const btn = (ev.target as HTMLElement).closest('[data-resolve]') as HTMLElement | null;
+  if (!btn?.dataset.resolve) return;
+  await api('/api/events/resolve', { id: btn.dataset.resolve });
+  await refresh();
+});
+$('whisper-send').onclick = async () => {
+  const input = $('whisper-input') as HTMLInputElement;
+  const agent = ($('whisper-agent') as HTMLSelectElement).value;
+  if (!input.value.trim()) return;
+  await api('/api/whisper', { whisper: input.value.trim(), agent });
   input.value = '';
   await refresh();
 };
