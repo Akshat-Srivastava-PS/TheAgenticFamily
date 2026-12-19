@@ -47,13 +47,18 @@ describe('living beats (mock provider)', () => {
     expect(s.agents.mike.ageYears - ageBefore).toBeCloseTo(60 / 86400 / 365, 8);
   });
 
-  it('consumes god-mode events and whispers in the next beat, visibly', async () => {
+  it('turns god-mode events into persistent arcs, visibly, next beat', async () => {
     const s = seedState();
     s.queuedEvents.push('Dadi arrives for a week');
     s.whisper = 'the garden house is closer than you think';
     const lines = await runBeat(s, { provider: mock });
     expect(s.queuedEvents).toEqual([]);
-    expect(s.whisper).toBeNull();
+    // The event is now an active arc, not consumed by one line.
+    expect(s.activeEvents).toHaveLength(1);
+    expect(s.activeEvents![0].kind).toBe('visitor');
+    expect(s.activeEvents![0].visitorName).toBe('Dadi');
+    // Whisper persists as a multi-turn nudge instead of vanishing.
+    expect(s.whisperState?.turnsLeft).toBeGreaterThan(0);
     const text = lines.map((l) => l.original).join(' ');
     expect(text).toContain('Dadi arrives for a week');
     expect(text + s.agents.viv.thought + s.agents.bob.thought).toContain('garden house');
