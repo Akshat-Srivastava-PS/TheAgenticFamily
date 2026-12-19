@@ -52,3 +52,7 @@ button.tap-voices { background:var(--accent); color:#2a1c12; font-weight:700; bo
   #caption { font-size:.85rem; bottom:8px; }
   header { padding:.6rem .8rem; } #layout { padding:0 .6rem .8rem; }
 }
+
+#living-badge { position:absolute; top:12px; right:12px; z-index:6; background:rgba(0,0,0,.55);
+  color:#ffd9a0; padding:.25rem .7rem; border-radius:999px; font-size:.8rem; pointer-events:none; }
+body.stream #living-badge { display:none; }

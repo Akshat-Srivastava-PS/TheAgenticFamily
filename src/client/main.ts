@@ -17,7 +17,10 @@ speechBubble.hidden = true;
 const thoughtBubble = document.createElement('div');
 thoughtBubble.id = 'thought-bubble';
 thoughtBubble.hidden = true;
-stage.append(speechBubble, thoughtBubble);
+const livingBadge = document.createElement('div');
+livingBadge.id = 'living-badge';
+livingBadge.textContent = '● living…';
+stage.append(speechBubble, thoughtBubble, livingBadge);
 
 function placeBubble(el: HTMLDivElement, id: AgentId, liftPx: number): void {
   const pos = house.screenPosition(id);
@@ -27,42 +30,85 @@ function placeBubble(el: HTMLDivElement, id: AgentId, liftPx: number): void {
   el.style.top = `${pos.y * stage.clientHeight - liftPx}px`;
 }
 
-// ---- Conversation playback: presentation of current state, looping ----
-let lines: Utterance[] = [];
-let lineIndex = -1;
-let lineUntil = 0;
+function escapeHtml(text: string): string {
+  return text.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
+}
+
+// ---- Living playback queue --------------------------------------------------
+// The server generates a NEW beat about every minute. We poll for state,
+// append only utterances we have never seen to the queue, and play each new
+// line exactly once (bubble + caption + voice if enabled). Old lines are
+// never replayed: when the queue empties the family idles, thinks, and
+// wanders until the next beat arrives.
+const seen = new Set<string>();
+const queue: Utterance[] = [];
 let currentLine: Utterance | null = null;
+let lineUntil = 0;
 let thoughtIndex = 0;
 let thoughtUntil = 0;
+let firstRender = true;
 
-function playbackLines(s: FamilyState): Utterance[] {
-  if (s.today.length) return s.today;
-  return s.days[s.days.length - 1]?.utterances ?? [];
+const lineKey = (u: Utterance) => u.id ?? `${u.speaker}|${u.hour}|${u.room}|${u.original}`;
+
+function allLines(s: FamilyState): Utterance[] {
+  const out: Utterance[] = [];
+  const keys = new Set<string>();
+  for (const u of [...(s.days[s.days.length - 1]?.utterances ?? []), ...s.today]) {
+    const k = lineKey(u);
+    if (keys.has(k)) continue;
+    keys.add(k);
+    out.push(u);
+  }
+  return out;
+}
+
+function ingest(s: FamilyState): void {
+  const lines = allLines(s);
+  if (firstRender) {
+    // On load, play only the freshest beat (or last few lines) once —
+    // not the whole history.
+    const fresh = lines.filter((u) => u.beat !== undefined && u.beat === s.beatCount);
+    const toPlay = fresh.length ? fresh : lines.slice(-3);
+    const playKeys = new Set(toPlay.map(lineKey));
+    for (const u of lines) {
+      seen.add(lineKey(u));
+      if (playKeys.has(lineKey(u))) queue.push(u);
+    }
+    firstRender = false;
+    return;
+  }
+  for (const u of lines) {
+    const k = lineKey(u);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    queue.push(u);
+  }
+  // If a tab was asleep for a long while, skip ahead instead of marathoning.
+  if (queue.length > 24) queue.splice(0, queue.length - 24);
 }
 
 function showLine(u: Utterance): void {
   currentLine = u;
   const speaker = u.speaker === 'world' ? null : u.speaker;
-  const listener = speaker ? AGENTS.find((a) => a !== speaker && state.agents[a].room === state.agents[speaker].room) ?? null : null;
+  const listener = speaker
+    ? AGENTS.find((a) => a !== speaker && state.agents[a].room === state.agents[speaker].room) ?? null
+    : null;
   house.setSpeaking(speaker, listener);
   if (speaker) {
-    speechBubble.innerHTML = `<b>${state.agents[speaker].name}</b> ${escapeHtml(u.original)}` +
+    speechBubble.innerHTML = `<b>${escapeHtml(state.agents[speaker].name)}</b> ${escapeHtml(u.original)}` +
       (u.translation && u.translation !== u.original ? `<small>${escapeHtml(u.translation)}</small>` : '');
     speechBubble.hidden = false;
   } else {
     speechBubble.hidden = true;
   }
-  $('caption').textContent = `${u.original}${u.translation && u.translation !== u.original ? ` — ${u.translation}` : ''}`;
+  $('caption').textContent =
+    `${u.original}${u.translation && u.translation !== u.original ? ` — ${u.translation}` : ''}`;
   document.querySelectorAll('#feed .line').forEach((el) => {
-    el.classList.toggle('active', !!u.original && (el.textContent ?? '').includes(u.original));
+    el.classList.toggle('active', (el as HTMLElement).dataset.key === lineKey(u));
   });
   if (speaker && voicesEnabled()) speak(speaker, u.original, state.agents.mike.ageYears);
   const words = u.original.split(/\s+/).length;
   lineUntil = performance.now() + Math.min(7000, Math.max(3000, 1600 + words * 420));
-}
-
-function escapeHtml(text: string): string {
-  return text.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 }
 
 function playbackTick(now: number): void {
@@ -72,30 +118,32 @@ function playbackTick(now: number): void {
     thoughtIndex = (thoughtIndex + 1) % AGENTS.length;
     thoughtUntil = now + 4500;
     const a = state.agents[AGENTS[thoughtIndex]];
-    thoughtBubble.innerHTML = `💭 <b>${a.name}</b> ${escapeHtml(a.thought)}`;
+    thoughtBubble.innerHTML = `💭 <b>${escapeHtml(a.name)}</b> ${escapeHtml(a.thought)}`;
     thoughtBubble.hidden = false;
   }
   const thinker = AGENTS[thoughtIndex];
   placeBubble(thoughtBubble, thinker, currentLine?.speaker === thinker ? 118 : 64);
 
-  if (!lines.length) { speechBubble.hidden = true; house.setSpeaking(null); return; }
   if (now >= lineUntil) {
-    lineIndex += 1;
-    if (lineIndex >= lines.length) {
-      // Interlude: thoughts only for a few seconds, then replay the scene.
-      lineIndex = -1;
+    const next = queue.shift();
+    if (next) {
+      showLine(next);
+    } else if (currentLine) {
+      // Caught up: no replay. Idle movement + thoughts until the next beat.
       currentLine = null;
       speechBubble.hidden = true;
       house.setSpeaking(null);
       $('caption').textContent = '';
-      lineUntil = now + 6000;
-      return;
     }
-    showLine(lines[lineIndex]);
   }
   if (currentLine && currentLine.speaker !== 'world') {
     placeBubble(speechBubble, currentLine.speaker, 64);
   }
+  livingBadge.textContent = state.paused
+    ? '⏸ paused'
+    : queue.length || currentLine
+      ? `● living · beat ${state.beatCount ?? 0}`
+      : '● living… next moment soon';
 }
 
 function bubbleLoop(now: number): void {
@@ -113,48 +161,52 @@ async function api<T>(path: string, body?: unknown): Promise<T> {
 
 function render(): void {
   house.update(state);
+  ingest(state);
   const mike = state.agents.mike;
   $('clock').textContent =
-    `Day ${state.day} · ${String(state.hour).padStart(2, '0')}:00 · ${state.weather} · ` +
-    `Mike is ${mike.ageYears.toFixed(2)} years old · warmth ${Math.round(state.warmth)} · tension ${Math.round(state.tension)}`;
+    `Day ${state.day} · ${String(state.hour).padStart(2, '0')}:${String(state.minute ?? 0).padStart(2, '0')} · ${state.weather} · ` +
+    `Mike is ${mike.ageYears.toFixed(2)} years old · warmth ${Math.round(state.warmth)} · tension ${Math.round(state.tension)}` +
+    (state.lastTopic ? ` · ${state.lastTopic}` : '');
   $('thoughts').innerHTML = Object.values(state.agents).map((a) => `
-    <div class="thought"><b>${a.name}</b> <small>${a.role} · ${a.mood} · ${a.room}</small><br/>
-    💭 ${a.thought}<br/><small>Plan: ${a.plan}</small></div>`).join('');
-  const all = [...(state.days[state.days.length - 1]?.utterances ?? []), ...state.today];
-  $('feed').innerHTML = all.slice(-9).map((u) => `
-    <div class="line"><b>${u.speaker}</b> ${u.original}
-    <div class="tr">${u.translation} <small>(${u.language})</small></div></div>`).join('');
+    <div class="thought"><b>${escapeHtml(a.name)}</b> <small>${escapeHtml(a.role)} · ${escapeHtml(a.mood)} · ${a.room}</small><br/>
+    💭 ${escapeHtml(a.thought)}<br/><small>Plan: ${escapeHtml(a.plan)}</small></div>`).join('');
+  $('feed').innerHTML = allLines(state).slice(-12).map((u) => `
+    <div class="line${currentLine && lineKey(u) === lineKey(currentLine) ? ' active' : ''}" data-key="${escapeHtml(lineKey(u))}"><b>${escapeHtml(u.speaker)}</b> ${escapeHtml(u.original)}
+    <div class="tr">${escapeHtml(u.translation)} <small>(${escapeHtml(u.language)})</small></div></div>`).join('');
   const e = state.economy;
   $('economy').innerHTML = `
     Balance <b>${inr(e.balance)}</b><br/>House fund ${inr(e.savedForHouse)} / ${inr(e.savingsGoal)}
     <div class="bar"><i style="width:${Math.min(100, (e.savedForHouse / e.savingsGoal) * 100)}%"></i></div>
     <small>Salaries ${inr(e.monthly.vivSalary + e.monthly.bobSalary)}/mo · rent ${inr(e.monthly.rent)} · groceries ${inr(e.monthly.groceries)}</small>`;
   $('goals').innerHTML = state.goals.map((g) =>
-    `${g.title} — ${Math.round(g.progress)}%<div class="bar"><i style="width:${g.progress}%"></i></div>`).join('');
+    `${escapeHtml(g.title)} — ${Math.round(g.progress)}%<div class="bar"><i style="width:${g.progress}%"></i></div>`).join('');
   $('dictionary').innerHTML = state.lexicon.map((l) =>
-    `<div><b>${l.word}</b> — ${l.meaning} <small>(coined by ${l.coinedBy}, day ${l.day})</small></div>`).join('');
+    `<div><b>${escapeHtml(l.word)}</b> — ${escapeHtml(l.meaning)} <small>(coined by ${escapeHtml(l.coinedBy)}, day ${l.day})</small></div>`).join('');
   $('queued').textContent = state.queuedEvents.length
-    ? `Queued: ${state.queuedEvents.join(' · ')}` : '';
-
-  // Restart playback only when the conversation actually changed
-  // (advance / new day), not on every 30s refresh.
-  const next = playbackLines(state);
-  const key = (ls: Utterance[]) => ls.map((u) => `${u.speaker}:${u.original}`).join('|');
-  if (key(next) !== key(lines)) {
-    lines = next;
-    lineIndex = -1;
-    lineUntil = 0;
-    thoughtUntil = 0;
-  }
+    ? `Queued for the next beat: ${state.queuedEvents.join(' · ')}` : '';
+  const pauseBtn = $('pause');
+  if (pauseBtn) pauseBtn.textContent = state.paused ? '▶ Resume' : '⏸ Pause';
 }
 
 async function refresh(): Promise<void> {
-  state = await api<FamilyState>('/api/home');
-  render();
+  try {
+    state = await api<FamilyState>('/api/home');
+    render();
+  } catch {
+    // Backend waking up (free tier) — keep the scene idling, retry on poll.
+    livingBadge.textContent = '● waking the house…';
+  }
 }
 
 $('advance-hour').onclick = async () => { state = await api('/api/advance', { hours: 1 }); render(); };
 $('advance-day').onclick = async () => { state = await api('/api/advance', { day: true }); render(); };
+const pauseBtn = $('pause');
+if (pauseBtn) {
+  pauseBtn.onclick = async () => {
+    await api('/api/settings', { paused: !state?.paused });
+    await refresh();
+  };
+}
 
 // Voices need a user gesture (browser autoplay policy) — make it obvious.
 const voicesBtn = $('voices');
@@ -164,7 +216,7 @@ voicesBtn.onclick = () => {
   const on = toggleVoices();
   voicesBtn.textContent = on ? '🔇 Mute voices' : '🔊 Tap for voices';
   voicesBtn.classList.toggle('tap-voices', !on);
-  if (on && currentLine && currentLine.speaker !== 'world') {
+  if (on && currentLine && currentLine.speaker !== 'world' && state) {
     speak(currentLine.speaker, currentLine.original, state.agents.mike.ageYears);
     lineUntil = Math.max(lineUntil, performance.now() + 3500);
   }
@@ -182,7 +234,7 @@ $('stream').onclick = () => {
   $('stage').classList.toggle('portrait', on && innerWidth < innerHeight);
 };
 
-// Session recording: starts on demand (or wire to entry), stops → downloadable WebM.
+// Session recording: starts on demand, stops → downloadable WebM.
 let recorder: MediaRecorder | null = null;
 $('record').onclick = async () => {
   if (recorder) { recorder.stop(); recorder = null; $('record').textContent = '● Record session'; return; }
@@ -201,4 +253,5 @@ $('record').onclick = async () => {
 };
 
 void refresh();
-setInterval(() => void refresh(), 30000);
+// Poll for new beats (server generates ~every 60s); only new lines queue.
+setInterval(() => void refresh(), 10_000);
