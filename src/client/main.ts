@@ -404,6 +404,18 @@ $('record').onclick = async () => {
 const buildEl = document.getElementById('build-stamp');
 if (buildEl) buildEl.textContent = `build ${__BUILD_ID__}`;
 console.info('[agentic-family] build', __BUILD_ID__);
+// Headless stream capture: ?stream=1 enters stream mode and enables voices
+// without a tap (capture Chrome runs --autoplay-policy=no-user-gesture-required).
+if (new URLSearchParams(location.search).get('stream') === '1') {
+  document.body.classList.add('stream');
+  $('live-badge').hidden = false;
+  $('stage').classList.toggle('portrait', innerWidth < innerHeight);
+  void toggleVoices().then(() => {
+    // Capture hook: the stream encoder records this MediaStream's audio.
+    (window as unknown as { __afVoicesStream?: MediaStream | null }).__afVoicesStream =
+      getVoicesStream();
+  });
+}
 void refresh();
 // Poll for prefetched turns; only new lines queue, played once each.
 setInterval(() => void refresh(), 5_000);
