@@ -65,7 +65,11 @@ Wired and smoke-tested Dec 30, 2026 (no keys/accounts needed):
   rate-limited; queue pop works.
 
 Pending Akshat (blockers):
-1. **Model access** — free hosted keys, steps below ("Model setup").
+1. **Model access** — Gemini-only (Groq skipped Dec 30, 2026: sign-up
+   verification failed; fallback block commented out in the config
+   template, re-enable later). His free Gemini key
+   `agentic-family-openclaw` exists in AI Studio; the one remaining
+   step is exporting it in his shell — see "Model setup" below.
 2. **Node upgrade** to 24.24.0+ or 26.15.1+ to clear the security warning.
 3. **Channels** (later phases): website intake endpoint and Twitch/YouTube
    chat plug into `godmode_intake.py`; his personal WhatsApp/Telegram/email
@@ -74,56 +78,50 @@ Pending Akshat (blockers):
    onboarding (they need a running Gateway); verify flags with
    `openclaw cron add --help` on the installed version.
 
-## Model setup (free hosted keys — Gemini primary, Groq fallback)
+## Model setup (Gemini-only, free hosted key)
 
-Approved by Akshat Dec 30, 2026: hosted models, free API keys only.
-Config template: `config/openclaw.example.json5` (validated against
-OpenClaw 2026.12.24 schema, Dec 30, 2026). Primary
-`google/gemini-3.8-flash` (built-in google provider, free tier);
-fallbacks `groq/qwen/qwen3.8-27b` then `groq/openai/gpt-oss-120b`
-(Groq free plan, custom OpenAI-compatible provider — this build's
-catalog has no built-in groq provider). Model ids verified in the
-installed catalog (Gemini) / Groq free-plan docs (Qwen, GPT-OSS);
-free-tier availability can change — re-check in the consoles.
+Decided by Akshat Dec 30, 2026: hosted model, free API key only,
+**Gemini-only for now**. Groq sign-up verification failed the same
+day, so Groq is skipped; its fallback block stays commented out in
+`config/openclaw.example.json5` and no `GROQ_API_KEY` is required.
+Re-enable later by creating a free key at
+https://console.groq.com/keys and uncommenting that block.
 
-Free-tier limits (checked Dec 2026, providers can change them):
-Gemini free tier has per-project rate limits shown in AI Studio, no
+Primary `google/gemini-3.8-flash` (built-in google provider, free
+tier, id verified in the installed OpenClaw 2026.12.24 catalog).
+Config template validated against the installed schema Dec 30, 2026.
+Gemini free tier: per-project rate limits shown in AI Studio, no
 billing needed; **free-tier content is used to improve Google's
-products** — fine for the family's public fiction, never send private
-data through it. Groq free plan: ~100 requests/day and 200K
-tokens/day per model, no card.
+products** — fine for the family's public fiction, never send
+private data through it.
 
-Akshat's steps (keys only in secure entry / your shell — never chat,
-never git):
-
-1. Free Gemini key: open https://aistudio.google.com/apikey , sign in,
-   "Create API key". No billing account needed for the free tier.
-2. Free Groq key: open https://console.groq.com/keys , sign in,
-   "Create API Key". No card for the free plan.
-3. Install config and set keys in your shell session:
+Status Dec 30, 2026: the free Gemini key `agentic-family-openclaw`
+was created in Google AI Studio and also saved in Muse's secure
+entry. That stored copy is not readable back, and OpenClaw cannot
+use it directly — OpenClaw needs the key in its own environment.
+So exactly one manual step remains, Akshat's:
 
 ```bash
-mkdir -p ~/.openclaw
-cp blender/openclaw/config/openclaw.example.json5 ~/.openclaw/openclaw.json
-chmod 600 ~/.openclaw/openclaw.json
+# 1. Open https://aistudio.google.com/api-keys and copy the
+#    "agentic-family-openclaw" key.
+# 2. In your terminal (key never in chat, never in git):
 export GEMINI_API_KEY="paste-your-gemini-key-here"
-export GROQ_API_KEY="paste-your-groq-key-here"
+# 3. Start everything (installs config if missing, validates,
+#    shows model status, starts the loopback gateway):
+cd ~/workspace/agentic-family-repo/blender/openclaw
+./start.sh
 ```
 
-   (Or run `./runtime/node_modules/.bin/openclaw onboard
-   --install-daemon` and enter keys in that wizard instead.)
-4. Validate and start:
+`start.sh` never overwrites an existing `~/.openclaw/openclaw.json`.
+Without `GEMINI_API_KEY` set it validates the config, prints the
+step above, and exits — the gateway is not started model-less.
+(Alternative: `./runtime/node_modules/.bin/openclaw onboard
+--install-daemon` and enter the key in that wizard instead.)
 
-```bash
-./runtime/node_modules/.bin/openclaw config validate
-./runtime/node_modules/.bin/openclaw models status
-./runtime/node_modules/.bin/openclaw gateway start
-```
-
-5. Verify the director responds (one short test message through the
-   Control UI / CLI agent command shown by `openclaw --help`); confirm
-   it answers as the family director and `models status` shows the
-   Gemini primary with Groq fallbacks.
+After start, verify the director responds (one short test message
+through the Control UI / CLI agent command shown by
+`openclaw --help`) and `openclaw models status` shows the Gemini
+primary with no fallbacks required.
 
 ## Security notes
 

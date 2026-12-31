@@ -1,15 +1,17 @@
 // OpenClaw config template for the Agentic Family director.
-// Copy to ~/.openclaw/openclaw.json and fill in via `openclaw onboard`.
+// Copy to ~/.openclaw/openclaw.json (start.sh does this for you).
 // NEVER commit a real config or any API key. Keys enter through secure
-// entry / the onboarding wizard only — never chat, never git.
+// entry / the onboarding wizard / your shell environment only — never
+// chat, never git.
 // Validate after editing: openclaw config validate (strict schema:
 // unknown keys stop the Gateway from starting).
 //
-// Model setup (approved by Akshat Dec 30, 2026): hosted models, FREE
-// API keys only. Primary: Google Gemini free tier (AI Studio key,
-// GEMINI_API_KEY). Fallback: Groq free plan (GROQ_API_KEY), wired as a
-// custom OpenAI-compatible provider because this OpenClaw build's
-// catalog has no built-in groq provider. See README "Model setup".
+// Model setup (Akshat, Dec 30, 2026): hosted model, FREE API key only,
+// GEMINI-ONLY for now. Primary: Google Gemini free tier (AI Studio key
+// "agentic-family-openclaw", GEMINI_API_KEY). Groq was skipped Dec 30
+// (sign-up verification failed) — its fallback block is commented out
+// at the bottom; uncomment it later if a Groq key is created. No
+// GROQ_API_KEY is required to run.
 {
   update: { checkOnStart: false },        // no update telemetry
   gateway: {
@@ -21,28 +23,16 @@
       default: { source: "env" },         // keys resolve from environment
     },
   },
-  models: {
-    providers: {
-      groq: {
-        name: "Groq (free plan fallback)",
-        baseUrl: "https://api.groq.com/openai/v1",
-        api: "openai-completions",
-        apiKey: { source: "env", provider: "default", id: "GROQ_API_KEY" },
-        models: [
-          { id: "qwen/qwen3.8-27b", name: "Qwen3.8 27B (Groq free)" },
-          { id: "openai/gpt-oss-120b", name: "GPT-OSS 120B (Groq free)" },
-        ],
-      },
-    },
-  },
   agents: {
     defaults: {
+      // start.sh rewrites ~ to your real home directory on install;
+      // OpenClaw wants an absolute workspace path.
       workspace: "~/workspace/agentic-family-repo/blender/openclaw/workspace",
       model: {
         // google provider is built in; auth via GEMINI_API_KEY env var
         // (free AI Studio key). gemini-3.8-flash is on the free tier.
         primary: "google/gemini-3.8-flash",
-        fallbacks: ["groq/qwen/qwen3.8-27b", "groq/openai/gpt-oss-120b"],
+        // fallbacks: [] — Gemini-only. Re-enable Groq below later.
       },
     },
     entries: {
@@ -57,4 +47,26 @@
   // scripts/godmode_intake.py after his explicit approval.
   channels: {},
   cron: { enabled: true },
+
+  // ---- OPTIONAL, disabled Dec 30, 2026: Groq free-plan fallback ----
+  // To re-enable: create a free key at https://console.groq.com/keys,
+  // export GROQ_API_KEY in your shell, uncomment this block, and add
+  //   fallbacks: ["groq/qwen/qwen3.8-27b", "groq/openai/gpt-oss-120b"]
+  // under agents.defaults.model above. Groq is wired as a custom
+  // OpenAI-compatible provider because this OpenClaw build's catalog
+  // has no built-in groq provider.
+  // models: {
+  //   providers: {
+  //     groq: {
+  //       name: "Groq (free plan fallback)",
+  //       baseUrl: "https://api.groq.com/openai/v1",
+  //       api: "openai-completions",
+  //       apiKey: { source: "env", provider: "default", id: "GROQ_API_KEY" },
+  //       models: [
+  //         { id: "qwen/qwen3.8-27b", name: "Qwen3.8 27B (Groq free)" },
+  //         { id: "openai/gpt-oss-120b", name: "GPT-OSS 120B (Groq free)" },
+  //       ],
+  //     },
+  //   },
+  // },
 }
