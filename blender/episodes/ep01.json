@@ -1,0 +1,217 @@
+{
+  "beats": [
+    {
+      "actions": {
+        "Mike": "bounce",
+        "Viv": "wave"
+      },
+      "camera": "wide",
+      "duration": 4.0,
+      "line": "Good morning, little one. Today we learn something new.",
+      "positions": {
+        "Bob": [
+          1.7,
+          0.6
+        ],
+        "Mike": [
+          0.1,
+          -0.3
+        ],
+        "Viv": [
+          -1.5,
+          0.4
+        ]
+      },
+      "speaker": "Viv",
+      "thought": "Viv thinks: Curious and kind. That is the whole plan."
+    },
+    {
+      "actions": {
+        "Bob": "point_up",
+        "Mike": "look_at_bob"
+      },
+      "camera": "medium_bob",
+      "duration": 4.0,
+      "line": "And I will teach him the most important skill of all. Saving for a house with a garden.",
+      "positions": {
+        "Bob": [
+          1.2,
+          0.2
+        ],
+        "Mike": [
+          0.1,
+          -0.3
+        ],
+        "Viv": [
+          -1.5,
+          0.4
+        ]
+      },
+      "speaker": "Bob",
+      "thought": "Bob thinks: Eighty-five lakh. We are getting there, one rupee at a time."
+    },
+    {
+      "actions": {
+        "Bob": "look_at_mike",
+        "Mike": "bounce",
+        "Viv": "look_at_mike"
+      },
+      "camera": "close_mike",
+      "duration": 3.5,
+      "line": "Garden! I want a tree. A big one. For climbing.",
+      "positions": {
+        "Bob": [
+          1.2,
+          0.2
+        ],
+        "Mike": [
+          0.1,
+          -0.5
+        ],
+        "Viv": [
+          -1.5,
+          0.4
+        ]
+      },
+      "speaker": "Mike",
+      "thought": "Mike thinks: Tree first. Questions later."
+    },
+    {
+      "actions": {
+        "Mike": "look_at_viv",
+        "Viv": "gesture"
+      },
+      "camera": "medium_viv_mike",
+      "duration": 4.5,
+      "line": "A tree needs patience, Mike. You water it every day, even when nothing seems to happen.",
+      "positions": {
+        "Bob": [
+          1.2,
+          0.2
+        ],
+        "Mike": [
+          0.1,
+          -0.5
+        ],
+        "Viv": [
+          -0.9,
+          0.1
+        ]
+      },
+      "speaker": "Viv",
+      "thought": "Viv thinks: Like raising a child. Like building anything that matters."
+    },
+    {
+      "actions": {
+        "Bob": "shrug",
+        "Viv": "look_at_bob"
+      },
+      "camera": "medium_bob",
+      "duration": 4.0,
+      "line": "Patience is hard. I checked our savings three times today. It is still the same number.",
+      "positions": {
+        "Bob": [
+          1.2,
+          0.2
+        ],
+        "Mike": [
+          0.1,
+          -0.5
+        ],
+        "Viv": [
+          -0.9,
+          0.1
+        ]
+      },
+      "speaker": "Bob",
+      "thought": "Bob thinks: Maybe checking a fourth time will help."
+    },
+    {
+      "actions": {
+        "Bob": "look_at_mike",
+        "Mike": "bounce",
+        "Viv": "look_at_mike"
+      },
+      "camera": "close_mike",
+      "duration": 4.0,
+      "line": "Then we water the savings too! Every day. Like the tree.",
+      "positions": {
+        "Bob": [
+          1.2,
+          0.2
+        ],
+        "Mike": [
+          0.1,
+          -0.5
+        ],
+        "Viv": [
+          -0.9,
+          0.1
+        ]
+      },
+      "speaker": "Mike",
+      "thought": "Mike thinks: I have solved money."
+    },
+    {
+      "actions": {
+        "Bob": "lean_in",
+        "Mike": "bounce",
+        "Viv": "lean_in"
+      },
+      "camera": "medium_viv_mike",
+      "duration": 4.5,
+      "line": "You know what? He is right. Small things, every day. That is how families grow.",
+      "positions": {
+        "Bob": [
+          0.85,
+          0.0
+        ],
+        "Mike": [
+          0.1,
+          -0.5
+        ],
+        "Viv": [
+          -0.55,
+          -0.1
+        ]
+      },
+      "speaker": "Viv",
+      "thought": "Viv thinks: He teaches us as much as we teach him."
+    },
+    {
+      "actions": {
+        "Bob": "wave",
+        "Mike": "bounce",
+        "Viv": "wave"
+      },
+      "camera": "wide",
+      "duration": 4.0,
+      "line": "Deal. We water the tree, the savings, and each other. Starting today.",
+      "positions": {
+        "Bob": [
+          0.85,
+          0.0
+        ],
+        "Mike": [
+          0.1,
+          -0.5
+        ],
+        "Viv": [
+          -0.55,
+          -0.1
+        ]
+      },
+      "speaker": "Bob",
+      "thought": "Bob thinks: Best plan I have ever agreed to."
+    }
+  ],
+  "episode": 1,
+  "fps": 12,
+  "mood": "morning",
+  "resolution": [
+    960,
+    540
+  ],
+  "series": "The Agentic Family",
+  "title": "Raising Mike"
+}
