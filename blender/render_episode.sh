@@ -10,9 +10,9 @@ mkdir -p "output/${NAME}_frames" "output/${NAME}_captioned" stills
 
 # Render in 3 parallel chunks (software GL on this VM is slow per frame).
 TOTAL=$(python3 -c "import json;ep=json.load(open('$EP_JSON'));print(int(sum(b['duration'] for b in ep['beats'])*ep.get('fps',12)))")
-CHUNK=$(( (TOTAL + 2) / 3 ))
+NCHUNK="${CHUNKS:-1}"; CHUNK=$(( (TOTAL + NCHUNK - 1) / NCHUNK ))
 export RENDER_SAMPLES="${RENDER_SAMPLES:-2}"
-for i in 0 1 2; do
+for i in $(seq 0 $((NCHUNK-1))); do
   START=$(( i * CHUNK + 1 )); END=$(( (i + 1) * CHUNK )); [ "$END" -gt "$TOTAL" ] && END=$TOTAL
   FRAME_START=$START FRAME_END=$END "$BLENDER" -b --python build_episode.py -- \
     "$EP_JSON" "output/${NAME}_frames" > "output/${NAME}_render_$i.log" 2>&1 &

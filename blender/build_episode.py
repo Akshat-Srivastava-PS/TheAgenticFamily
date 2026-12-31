@@ -40,6 +40,12 @@ if ENGINE == "cycles":
     cy.use_fast_gi = True
     cy.ao_bounces_render = 1
     scene.render.use_persistent_data = True
+elif ENGINE == "workbench":
+    scene.render.engine = "BLENDER_WORKBENCH"
+    scene.display.shading.light = "STUDIO"
+    scene.display.shading.color_type = "MATERIAL"
+    scene.display.shading.show_cavity = True
+    scene.display.shading.show_shadows = True
 else:
     scene.render.engine = "BLENDER_EEVEE_NEXT"
     scene.eevee.taa_render_samples = int(os.environ.get("RENDER_SAMPLES", "8"))
@@ -275,7 +281,9 @@ sphere("sprig", (-0.35, 1.9, 1.0), (0.16, 0.16, 0.2), GREEN)
 def light(name, typ, loc, energy, color, rot=(0, 0, 0), angle=None):
     d = bpy.data.lights.new(name, typ); d.energy = energy; d.color = color
     if angle: d.angle = angle
-    if typ == "SUN": d.use_shadow = os.environ.get("NO_SHADOW") != "1"
+    # Only sun + window area cast shadows; point-light shadow cube maps are
+    # very expensive in software GL and barely visible in this set.
+    d.use_shadow = typ in ("SUN", "AREA") and os.environ.get("NO_SHADOW") != "1"
     o = bpy.data.objects.new(name, d); o.location = loc; o.rotation_euler = rot
     scene.collection.objects.link(o); return o
 
@@ -337,7 +345,7 @@ def make_character(name, height, body_mat, skin_mat, hair_style, accent_mat):
         for sx in (-1, 1):
             parent(sphere(name + "_eye2", (sx * 0.085 * s, -0.24 * s, 0.13 * s), (0.028 * s,) * 3, BLACK), head)
             parent(torus(name + "_glass", (sx * 0.095 * s, -0.255 * s, 0.12 * s), 0.088 * s,
-                         0.014 * s, BLACK), head)
+                         0.014 * s, BLACK, rot=(math.radians(90), 0, 0)), head)
         parent(box(name + "_bridge", (0, -0.245 * s, 0.15 * s), (0.07 * s, 0.02 * s, 0.02 * s), BLACK, bevel=0.005), head)
         parent(torus(name + "_smile2", (0, -0.24 * s, -0.015 * s), 0.055 * s, 0.012 * s,
                      mat("lips", (0.65, 0.32, 0.28), 0.7), rot=(math.radians(90), 0, 0)), head)
@@ -502,6 +510,19 @@ for bi, beat in enumerate(beats):
             key(armR, f0 + dur_f // 2, rot=(math.radians(-6), math.radians(18), 0))
             key(armL, f1, rot=restL); key(armR, f1, rot=restR)
     frame += dur_f
+
+# Bake modifiers on static set geometry: bevel evaluation per frame is the
+# dominant render cost on this VM; baked meshes render far faster.
+def bake_static():
+    dg = bpy.context.evaluated_depsgraph_get()
+    for ob in list(bpy.data.objects):
+        if ob.type != "MESH": continue
+        if ob.name.split("_")[0] in ("Viv", "Bob", "Mike"): continue
+        if not ob.modifiers: continue
+        ev = ob.evaluated_get(dg)
+        ob.data = bpy.data.meshes.new_from_object(ev, depsgraph=dg)
+        ob.modifiers.clear()
+bake_static()
 
 ease_all()
 # save blend for later tweaks
