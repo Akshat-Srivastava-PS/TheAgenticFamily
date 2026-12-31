@@ -16,8 +16,9 @@ cd ~/workspace/blender-mini-series
 ./render_episode.sh episodes/ep01.json ep01
 ```
 
-Output: `output/ep01.mp4` (1280×720, 12 fps, title card + captions with
-inner thoughts + end card + procedural music-box bed), stills in `stills/`.
+Output: `output/ep01.mp4` (1280×720 upscale of the 960×540 render, 10 fps,
+title card + captions with inner thoughts + end card + real voices over a
+quiet music bed), stills in `stills/`.
 
 Preview one frame without rendering everything:
 
@@ -37,7 +38,11 @@ PREVIEW_FRAME=117 RENDER_SAMPLES=4 ./blender-dist/blender -b --python build_epis
   parallel chunks via `FRAME_START`/`FRAME_END`.
 - `caption_pass.py` — PIL title card, caption bars (line + italic thought,
   speaker color), end card.
-- `make_audio.py` — procedural music-box tone bed (placeholder).
+- `make_voices.py` — real voices: Edge neural TTS, Viv = en-IN-NeerjaNeural,
+  Bob = en-IN-PrabhatNeural, Mike = Neerja pitch-lifted +48Hz (same casting
+  as the live family). Per-beat synthesis synced to beat windows, mixed over
+  the quiet bed. Free, no key; needs `pip install edge-tts`.
+- `make_audio.py` — procedural music-box tone bed (now the quiet under-bed).
 - `render_episode.sh` — end-to-end driver + ffmpeg assembly + stills.
 
 ## Write episode 2
@@ -50,10 +55,12 @@ PREVIEW_FRAME=117 RENDER_SAMPLES=4 ./blender-dist/blender -b --python build_epis
 4. Render: `./render_episode.sh episodes/ep02.json ep02`
 
 ## Next steps (Akshat's calls)
-- Voices: Edge en-IN Neerja (Viv/Mike pitch-lifted) + Prabhat (Bob) casting
-  already exists for the live family; wire per-beat TTS into the pipeline.
-- Phase 1 website: visitor free-text god-mode events behind the $10/month
-  subscription, moderation/queue layer (design in `plan.md`).
+- Voices: done Dec 30, 2026 — `make_voices.py` (Neerja/Prabhat casting).
+- Phase 1 website: god-mode intake preview live on `public/watch.html`
+  (moderation/rate-limit/queue gate ported from
+  `openclaw/scripts/godmode_intake.py`, runs locally in the browser while
+  the backend is suspended; $10/month gate designed, nothing charged).
+  Server-side intake + payments wire up when the live home returns.
 - Phase 2: Twitch/YouTube Live chat events through the same queue.
 - YouTube upload of episodes: only on Akshat's explicit word. Nothing in
   this folder uploads or posts anything.

@@ -2,3 +2,4 @@ blender-dist/
 blender.tar.xz
 output/
 episode.blend
+.venv-tts/

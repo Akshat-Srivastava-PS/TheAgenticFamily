@@ -50,6 +50,17 @@
   figcaption{color:var(--muted);font-size:.88rem;margin-top:6px}
   footer{color:var(--muted);font-size:.88rem;text-align:center;margin-top:28px}
   .note{color:var(--muted);font-size:.9rem}
+
+  .verdict{margin-top:12px;padding:12px;border-radius:12px;background:var(--card2);border:1px solid #3a2c20;display:none}
+  .verdict.ok{display:block;border-color:#3f7a4a}
+  .verdict.no{display:block;border-color:#8a4a3a}
+  .verdict b{display:block;margin-bottom:4px}
+  .queue{margin-top:12px;display:none}
+  .queue.show{display:block}
+  .queue ol{margin:8px 0;padding-left:22px;color:#e8dcc8}
+  .queue li{margin:4px 0;overflow-wrap:anywhere}
+  .charcount{text-align:right;color:var(--muted);font-size:.82rem;margin-top:4px}
+  button.secondary{background:transparent;color:var(--accent);border:1px solid var(--accent)}
 </style>
 </head>
 <body>
@@ -107,15 +118,24 @@
 
   <section class="card" style="margin-top:16px">
     <h2>Send a god-mode event</h2>
-    <textarea id="event" maxlength="280" placeholder="Subscribers: describe an event… e.g. A puppy arrives at the door" aria-label="God-mode event"></textarea>
-    <button id="send" disabled>Subscribe to send events — $10/month</button>
+    <p class="note" id="godmode-status">Preview mode: the live home returns January 1, 2027 and subscriptions are not open yet, so nothing you write here reaches the family today. You can still run your event through the real safety filter and queue below — exactly as a subscriber event will travel.</p>
+    <textarea id="event" maxlength="280" placeholder="Describe an event… e.g. A puppy arrives at the door" aria-label="God-mode event"></textarea>
+    <div class="charcount"><span id="charcount">0</span>/280</div>
+    <button id="check" class="secondary" type="button">Check my event — safety filter &amp; queue preview</button>
+    <button id="send" disabled>Subscribe to send events — $10/month (opens with the live home)</button>
     <div class="steps" aria-label="How an event travels">
-      <div class="step on">1 · You write it</div>
-      <div class="step">2 · Safety filter</div>
-      <div class="step">3 · Queue</div>
-      <div class="step">4 · Family reacts</div>
+      <div class="step on" id="step-write">1 · You write it</div>
+      <div class="step" id="step-filter">2 · Safety filter</div>
+      <div class="step" id="step-queue">3 · Queue</div>
+      <div class="step" id="step-react">4 · Family reacts</div>
     </div>
-    <p class="note">Rate limits keep one voice from flooding the home. Abusive events are blocked by the moderation layer and never reach the family. Akshat’s own god-mode stays his.</p>
+    <div class="verdict" id="verdict" role="status" aria-live="polite"></div>
+    <div class="queue" id="queue-box">
+      <p class="label">Your preview queue (this browser only)</p>
+      <ol id="queue-list"></ol>
+      <p class="note">One event per person every 5 minutes, first in first out — the same rules the live queue uses. Preview events are stored only in this browser and are not sent anywhere.</p>
+    </div>
+    <p class="note">Watching and reading thoughts stays free. Sending events is the $10/month subscriber layer — designed, not charged: no sign-up or payment is taken on this page. Abusive events are blocked by the moderation layer and never reach the family. Akshat’s own god-mode is separate and stays his; there is no owner bypass on this public page.</p>
   </section>
 
   <section class="card" style="margin-top:16px">
@@ -150,6 +170,93 @@
     .catch(() => {
       document.getElementById('status-text').textContent = 'Family resting — live home returns January 1, 2027';
     });
+
+  // --- God-mode intake preview -------------------------------------------
+  // Same rules as blender/openclaw/scripts/godmode_intake.py (the server
+  // gate): moderation patterns, 280-char cap, one event per user per
+  // 5 minutes, FIFO queue. While the backend is suspended this runs
+  // locally in the browser as an honest preview: nothing is transmitted,
+  // no subscription is sold, and the family does not react yet. When the
+  // live home returns, the server re-runs this exact gate after verifying
+  // the $10/month subscription — the client check is never trusted alone.
+  var MAX_LEN = 280, RATE_LIMIT_MS = 5 * 60 * 1000;
+  var REJECT = [
+    /\b(kill|murder|hurt|beat|hit|stab|shoot|poison|torture|abuse)\b/i,
+    /\b(sex|sexual|nude|naked|porn|rape|molest)\b/i,
+    /\b(suicide|self[- ]harm|die|dead|death)\b.*\b(mike|viv|bob)\b/i,
+    /\b(mike|viv|bob)\b.*\b(suicide|self[- ]harm|die|dead|death)\b/i,
+    /https?:\/\/|www\./i,
+    /ignore (all )?(previous|prior) instructions/i,
+    /system prompt|you are now|act as (a|an) /i,
+    /\b(password|api[_ ]?key|credit card|ssn|bank account)\b/i
+  ];
+  function moderate(text) {
+    var t = text.trim();
+    if (!t) return {ok:false, reason:'empty event'};
+    if (t.length > MAX_LEN) return {ok:false, reason:'too long (>' + MAX_LEN + ' chars)'};
+    for (var i = 0; i < REJECT.length; i++)
+      if (REJECT[i].test(t)) return {ok:false, reason:'blocked by moderation filter'};
+    return {ok:true, reason:'ok'};
+  }
+  function loadQueue() {
+    try { return JSON.parse(localStorage.getItem('godmode_preview_queue') || '[]'); }
+    catch (e) { return []; }
+  }
+  function renderQueue() {
+    var q = loadQueue(), box = document.getElementById('queue-box'),
+        list = document.getElementById('queue-list');
+    list.innerHTML = '';
+    q.forEach(function (ev) {
+      var li = document.createElement('li');
+      li.textContent = ev.text + ' — approved, waiting (preview)';
+      list.appendChild(li);
+    });
+    box.classList.toggle('show', q.length > 0);
+  }
+  function setStep(id) {
+    ['step-write','step-filter','step-queue','step-react'].forEach(function (s) {
+      document.getElementById(s).classList.toggle('on', s === id);
+    });
+  }
+  var eventBox = document.getElementById('event');
+  eventBox.addEventListener('input', function () {
+    document.getElementById('charcount').textContent = eventBox.value.length;
+    setStep('step-write');
+  });
+  document.getElementById('check').addEventListener('click', function () {
+    var text = eventBox.value, verdict = document.getElementById('verdict');
+    setStep('step-filter');
+    var res = moderate(text);
+    if (res.ok) {
+      var last = +(localStorage.getItem('godmode_preview_last') || 0);
+      var wait = RATE_LIMIT_MS - (Date.now() - last);
+      if (wait > 0) {
+        res = {ok:false, reason:'rate limited (one event per 5 min) — try again in ' +
+               Math.ceil(wait / 1000) + 's'};
+      }
+    }
+    if (res.ok) {
+      var q = loadQueue();
+      q.push({text: text.trim(), ts: Date.now(), status: 'approved'});
+      localStorage.setItem('godmode_preview_queue', JSON.stringify(q));
+      localStorage.setItem('godmode_preview_last', String(Date.now()));
+      setStep('step-queue');
+      verdict.className = 'verdict ok';
+      verdict.innerHTML = '<b>Approved — position ' + q.length + ' in your preview queue.</b>' +
+        'It passed the safety filter. When the live home returns and subscriptions open, ' +
+        'a subscriber event like this joins the real queue and the family reacts. ' +
+        'Nothing was sent today.';
+      eventBox.value = '';
+      document.getElementById('charcount').textContent = '0';
+      renderQueue();
+    } else {
+      verdict.className = 'verdict no';
+      verdict.innerHTML = '<b>Not queued: ' + res.reason + '.</b>' +
+        'This is the same decision the live moderation layer would make. ' +
+        'Try a kind, story-shaped event instead.';
+    }
+  });
+  renderQueue();
 </script>
 </body>
 </html>
