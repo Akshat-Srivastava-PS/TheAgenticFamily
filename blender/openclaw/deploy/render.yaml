@@ -1,0 +1,23 @@
+# Render Blueprint for the OpenClaw director gateway (free tier).
+# NOTE: the repo root already has render.yaml for the Agentic Family
+# web app — do not overwrite it. Create this as a separate Docker web
+# service in the dashboard (steps in deploy/README.md), or point a new
+# Blueprint at this file path if Render offers that option.
+services:
+  - type: web
+    name: agentic-family-openclaw
+    runtime: docker
+    plan: free
+    rootDir: blender/openclaw
+    dockerfilePath: ./deploy/Dockerfile
+    healthCheckPath: /healthz
+    envVars:
+      # Paste in the Render dashboard from your phone. Never in git.
+      - key: GEMINI_API_KEY
+        sync: false
+      # Long random token (>=32 chars), set in the dashboard.
+      # Generate one in any password manager; never in git/chat.
+      - key: OPENCLAW_GATEWAY_TOKEN
+        sync: false
+      - key: OPENCLAW_DISABLE_BONJOUR
+        value: "1"
