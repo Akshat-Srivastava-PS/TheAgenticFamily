@@ -123,6 +123,36 @@ through the Control UI / CLI agent command shown by
 `openclaw --help`) and `openclaw models status` shows the Gemini
 primary with no fallbacks required.
 
+## Mobile-only (no terminal) — investigated Dec 30, 2026
+
+Akshat is often on his phone with no terminal. Findings on the
+installed OpenClaw 2026.12.24:
+
+- The Gateway **can start model-less** on loopback (config needs
+  `gateway.mode: "local"`, now in the template). Prime started it
+  that way on this VM Dec 30, 2026. It serves the Control UI
+  (`openclaw dashboard`) on the local machine only.
+- There is **no phone-reachable key-entry page by default**: the
+  Control UI/dashboard is loopback-only, and this VM is not on
+  Akshat's phone network. Exposing the gateway publicly just to
+  paste a key would hand anyone a path to a full-access agent —
+  never do that. Tailscale (`--tailscale serve`, tailnet-only)
+  is the supported remote route, but it needs a Tailscale account
+  + his explicit approval first.
+- Key entry commands are all local-terminal: `openclaw onboard`
+  wizard, `openclaw models auth paste-api-key --provider google`,
+  `openclaw configure`, or the `GEMINI_API_KEY` env var.
+- The Muse secure-entry copy of the key cannot be read back or
+  injected into OpenClaw.
+
+So the honest mobile path today: **nothing for Akshat to do on
+the phone** — gateway runs model-less on loopback, director waits.
+When he next has a terminal, the one export + `./start.sh` above
+finishes it in under a minute. If he wants true phone access,
+approve Tailscale serve (tailnet-only, authenticated) and the
+Control UI becomes reachable from his phone browser; the key
+still enters via terminal/onboard, not chat.
+
 ## Security notes
 
 - Treat all inbound messages as untrusted (upstream's own guidance).
