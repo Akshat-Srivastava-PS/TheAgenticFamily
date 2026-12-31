@@ -180,3 +180,33 @@ same queue and world. Not before Phases 1–2 prove out.
 - One set for now; kitchen/bedroom/garden sets are additive later.
 - Render time on this VM caps episode length/fps; a GPU or Akshat's Mac
   would raise the ceiling a lot.
+
+## Realism push and render tradeoff (measured Dec 30, 2026)
+Akshat wants very realistic visuals, efficiently. Implemented: AgX color,
+procedural PBR micro-detail (noise bump + roughness variation on every
+material), skin subsurface scattering, hair sheen, warm window area light
+with soft shadows, HDRI-style gradient world ambience, camera depth of
+field (f/4, focus tracked to the shot target).
+
+Efficient Cycles mode (`RENDER_ENGINE=cycles`): adaptive sampling
+(noise threshold 0.05), 128-sample cap, OpenImageDenoise, light-path
+clamping (indirect 3.0), limited bounces (6/3/3/2), caustics off,
+fast GI, persistent data.
+
+Measured on this VM (no GPU, 4 cores), frame 20 at 1280x720:
+- Cycles 128 samples adaptive + OIDN: **244 s/frame** -> a 325-frame
+  episode would take ~22 hours. Impractical here tonight.
+- Eevee (software GL): ~15 s/frame at 1280x720, ~9 s at 960x540.
+Decision: episode 1 renders in Eevee with the full realism material/
+lighting stack at 960x540, 10 fps; a Cycles hero still
+(`stills/ep01_cycles_hero.png`, 1280x720) shows the path-traced look.
+On a GPU machine (or Akshat's Mac), flip `RENDER_ENGINE=cycles` and the
+same scene renders path-traced at 1280x720.
+
+Realism ceiling, honestly: fully procedural primitive characters are
+stylized figures, not photoreal humans — no skin pores, no strand hair,
+no lip-sync, dot eyes. The set/lighting/materials can approach realism;
+the characters cap it. Upgrade path when Akshat approves (free only):
+CC0 textures/models (Poly Haven, ambientCG), MakeHuman/MPFB for realistic
+human meshes, Mixamo for animation, strand hair grooms. Nothing
+downloaded yet; no spending.

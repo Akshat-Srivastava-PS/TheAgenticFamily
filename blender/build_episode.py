@@ -15,31 +15,96 @@ os.makedirs(OUT_DIR, exist_ok=True)
 # ---------- clean scene ----------
 bpy.ops.wm.read_factory_settings(use_empty=True)
 scene = bpy.context.scene
-scene.render.engine = "BLENDER_EEVEE_NEXT"
-scene.eevee.taa_render_samples = int(os.environ.get("RENDER_SAMPLES", "8"))
-scene.eevee.use_raytracing = False
-scene.eevee.shadow_ray_count = 1
-scene.eevee.shadow_step_count = 6
+ENGINE = os.environ.get("RENDER_ENGINE", "eevee").lower()
+if ENGINE == "cycles":
+    # Efficient Cycles: adaptive sampling + OIDN denoise, clamped paths,
+    # limited bounces, persistent data. Realism without runaway render time.
+    scene.render.engine = "CYCLES"
+    cy = scene.cycles
+    cy.device = "CPU"
+    cy.samples = int(os.environ.get("RENDER_SAMPLES", "128"))
+    cy.use_adaptive_sampling = True
+    cy.adaptive_threshold = float(os.environ.get("NOISE_THRESHOLD", "0.05"))
+    cy.use_denoising = True
+    cy.denoiser = "OPENIMAGEDENOISE"
+    cy.denoising_input_passes = "RGB_ALBEDO_NORMAL"
+    cy.max_bounces = 6
+    cy.diffuse_bounces = 3
+    cy.glossy_bounces = 3
+    cy.transmission_bounces = 2
+    cy.volume_bounces = 0
+    cy.transparent_max_bounces = 4
+    cy.sample_clamp_indirect = 3.0
+    cy.caustics_reflective = False
+    cy.caustics_refractive = False
+    cy.use_fast_gi = True
+    cy.ao_bounces_render = 1
+    scene.render.use_persistent_data = True
+else:
+    scene.render.engine = "BLENDER_EEVEE_NEXT"
+    scene.eevee.taa_render_samples = int(os.environ.get("RENDER_SAMPLES", "8"))
+    scene.eevee.use_raytracing = False
+    scene.eevee.shadow_ray_count = 1
+    scene.eevee.shadow_step_count = 6
 scene.render.resolution_x, scene.render.resolution_y = RES
 scene.render.resolution_percentage = int(os.environ.get("RES_PERCENT", "100"))
 scene.render.fps = FPS
 scene.render.image_settings.file_format = "PNG"
-scene.view_settings.view_transform = "Standard"
-scene.view_settings.look = "None"
-scene.view_settings.exposure = -0.55
+scene.view_settings.view_transform = "AgX"
+scene.view_settings.look = "AgX - Medium High Contrast"
+scene.view_settings.exposure = 0.15
 world = bpy.data.worlds.new("World"); scene.world = world
 world.use_nodes = True
-world.node_tree.nodes["Background"].inputs[0].default_value = (1.0, 0.93, 0.82, 1)
-world.node_tree.nodes["Background"].inputs[1].default_value = 0.55
+# HDRI-style ambience: warm gradient world (sky-ish top, warm bounce bottom)
+wnt = world.node_tree
+bg = wnt.nodes["Background"]
+bg.inputs[1].default_value = 0.5
+texcoord = wnt.nodes.new("ShaderNodeTexCoord")
+grad = wnt.nodes.new("ShaderNodeTexGradient"); grad.gradient_type = "LINEAR"
+ramp = wnt.nodes.new("ShaderNodeValToRGB")
+ramp.color_ramp.elements[0].color = (0.98, 0.82, 0.62, 1)   # warm floor bounce
+ramp.color_ramp.elements[1].color = (0.75, 0.85, 0.98, 1)   # soft daylight
+wnt.links.new(texcoord.outputs["Generated"], grad.inputs["Vector"])
+wnt.links.new(grad.outputs["Color"], ramp.inputs["Fac"])
+wnt.links.new(ramp.outputs["Color"], bg.inputs["Color"])
 
 # ---------- helpers ----------
 MATS = {}
 def mat(name, rgb, rough=0.85, emit=None, emit_strength=1.0):
     if name in MATS: return MATS[name]
     m = bpy.data.materials.new(name); m.use_nodes = True
-    bsdf = m.node_tree.nodes["Principled BSDF"]
+    nt = m.node_tree
+    bsdf = nt.nodes["Principled BSDF"]
     bsdf.inputs["Base Color"].default_value = (*rgb, 1)
     bsdf.inputs["Roughness"].default_value = rough
+    # Procedural micro-detail: noise-driven bump + roughness variation so
+    # fabric/wood/skin catch light like real surfaces, not flat plastic.
+    texcoord = nt.nodes.new("ShaderNodeTexCoord")
+    noise = nt.nodes.new("ShaderNodeTexNoise")
+    noise.inputs["Scale"].default_value = 28.0 if "skin" in name else 14.0
+    noise.inputs["Detail"].default_value = 4.0
+    noise.inputs["Roughness"].default_value = 0.75
+    bump = nt.nodes.new("ShaderNodeBump")
+    bump.inputs["Strength"].default_value = 0.12 if "skin" in name else 0.22
+    bump.inputs["Distance"].default_value = 0.012
+    nt.links.new(texcoord.outputs["Object"], noise.inputs["Vector"])
+    nt.links.new(noise.outputs["Fac"], bump.inputs["Height"])
+    nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+    ramp = nt.nodes.new("ShaderNodeMapRange")
+    ramp.inputs["From Min"].default_value = 0.0
+    ramp.inputs["From Max"].default_value = 1.0
+    ramp.inputs["To Min"].default_value = max(0.05, rough - 0.18)
+    ramp.inputs["To Max"].default_value = min(1.0, rough + 0.12)
+    nt.links.new(noise.outputs["Fac"], ramp.inputs["Value"])
+    nt.links.new(ramp.outputs["Result"], bsdf.inputs["Roughness"])
+    if "skin" in name:  # subsurface scattering for believable skin
+        bsdf.inputs["Subsurface Weight"].default_value = 0.45
+        bsdf.inputs["Subsurface Radius"].default_value = (0.9, 0.45, 0.3)
+        bsdf.inputs["Subsurface Scale"].default_value = 0.02
+        bsdf.inputs["Specular IOR Level"].default_value = 0.35
+    if "hair" in name:
+        bsdf.inputs["Specular IOR Level"].default_value = 0.6
+        bsdf.inputs["Sheen Weight"].default_value = 0.4
     if emit:
         bsdf.inputs["Emission Color"].default_value = (*emit, 1)
         bsdf.inputs["Emission Strength"].default_value = emit_strength
@@ -112,11 +177,11 @@ CORAL = mat("coral", (0.94, 0.45, 0.35), 0.9)
 TERRA = mat("terracotta", (0.78, 0.42, 0.28), 0.9)
 SKIN = mat("skin", (0.96, 0.76, 0.60), 0.65)
 SKIN_M = mat("skin_m", (0.93, 0.70, 0.53), 0.65)
-HAIR = mat("hair", (0.16, 0.11, 0.09), 0.6)
+HAIR = mat("hair", (0.07, 0.045, 0.035), 0.6)
 WHITE = mat("white", (0.98, 0.97, 0.94), 0.8)
 BLACK = mat("black", (0.08, 0.08, 0.09), 0.5)
 GREEN = mat("green", (0.30, 0.55, 0.32), 0.9)
-GLASS = mat("glass", (0.85, 0.92, 0.98), 0.2, emit=(0.75, 0.85, 0.95), emit_strength=0.9)
+GLASS = mat("glass", (0.85, 0.92, 0.98), 0.2, emit=(0.75, 0.85, 0.95), emit_strength=0.35)
 LAMP_GLOW = mat("lamp_glow", (1.0, 0.85, 0.55), 0.5, emit=(1.0, 0.78, 0.45), emit_strength=2.2)
 BOOK_COLORS = [CORAL, TEAL, MUSTARD, TERRA, GREEN, mat("plum", (0.45, 0.30, 0.50), 0.9),
                mat("sky", (0.40, 0.62, 0.85), 0.9)]
@@ -220,6 +285,10 @@ light("sun", "SUN", (-2.9, 1.0, 3.2), 2.2 if evening else 4.2, (1.0, 0.88, 0.72)
 light("lamp_light", "POINT", (-3.7, 1.2, 1.95), 26 if evening else 10, (1.0, 0.8, 0.55))
 light("fill", "POINT", (0.5, -3.5, 2.6), 14, (1.0, 0.94, 0.86))
 light("rim", "POINT", (3.2, 2.2, 2.8), 8, (0.85, 0.9, 1.0))
+# Big soft window area light: realistic interior daylight with soft shadows
+win = light("window_area", "AREA", (-2.9, 2.2, 2.15), 55 if evening else 130,
+            (1.0, 0.9, 0.76), rot=(math.radians(90), 0, math.radians(18)))
+win.data.shape = "RECTANGLE"; win.data.size = 1.5; win.data.size_y = 1.8
 
 # ---------- characters ----------
 def make_character(name, height, body_mat, skin_mat, hair_style, accent_mat):
@@ -302,9 +371,12 @@ CHARS = {
 
 # ---------- camera ----------
 cam_data = bpy.data.cameras.new("Camera"); cam_data.lens = 42
+cam_data.dof.use_dof = os.environ.get("NO_DOF") != "1"
+cam_data.dof.aperture_fstop = 4.0  # gentle depth of field, subjects stay sharp
 cam = bpy.data.objects.new("Camera", cam_data)
 scene.collection.objects.link(cam); scene.camera = cam
 target = empty("cam_target", (0, 0.3, 1.0))
+cam_data.dof.focus_object = target
 track = cam.constraints.new("TRACK_TO"); track.target = target
 track.track_axis = "TRACK_NEGATIVE_Z"; track.up_axis = "UP_Y"
 
