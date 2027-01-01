@@ -233,9 +233,35 @@ function bubbleLoop(now: number): void {
 requestAnimationFrame(bubbleLoop);
 
 async function api<T>(path: string, body?: unknown): Promise<T> {
-  const res = await fetch(path, body ? {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
-  } : undefined);
+  // Owner controls (god-mode, whisper, pause, advance) need OWNER_TOKEN.
+  // The token lives only in this browser's localStorage; watching is free
+  // and never prompts. Public subscribers use /watch.html instead.
+  const send = () => {
+    const token = localStorage.getItem('agentic_owner_token');
+    return fetch(path, body ? {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(token ? { 'x-owner-token': token } : {}),
+      },
+      body: JSON.stringify(body),
+    } : undefined);
+  };
+  let res = await send();
+  if (body && (res.status === 401 || res.status === 503)) {
+    const data = await res.clone().json().catch(() => ({})) as { error?: string };
+    if (data.error === 'owner_token_required' || data.error === 'owner_not_configured') {
+      const token = window.prompt(
+        data.error === 'owner_not_configured'
+          ? 'Owner controls are locked: set OWNER_TOKEN in the Render environment first, then paste it here.'
+          : 'Owner token required for god-mode controls:',
+      );
+      if (token?.trim()) {
+        localStorage.setItem('agentic_owner_token', token.trim());
+        res = await send();
+      }
+    }
+  }
   return res.json() as Promise<T>;
 }
 

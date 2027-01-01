@@ -37,7 +37,7 @@
   .price{font-size:2rem;font-weight:700}
   .price small{font-size:.95rem;color:var(--muted);font-weight:400}
   ul{margin:8px 0;padding-left:20px;color:#e8dcc8}
-  textarea{width:100%;min-height:84px;padding:12px;border-radius:10px;border:1px solid var(--line);background:#171210;color:var(--text);font:inherit;resize:vertical}
+  textarea{width:100%;min-height:84px;font-size:16px;padding:12px;border-radius:10px;border:1px solid var(--line);background:#171210;color:var(--text);font:inherit;resize:vertical}
   button{width:100%;padding:13px;border:0;border-radius:999px;background:var(--accent);color:#2a1c12;font-weight:700;font-size:1rem;cursor:pointer;margin-top:10px}
   button:disabled{opacity:.55;cursor:not-allowed}
   .steps{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
@@ -79,7 +79,7 @@
         <div class="badge">Episode 1 still · Blender render</div>
         <div class="caption" id="caption">Their living room, as rendered for the mini-series.</div>
       </div>
-      <p class="note" id="home-note">The live simulation backend is resting until January 1, 2027 (hosting bandwidth reset). The family returns then — thoughts, conversation and all. Nothing on this page pretends to be live while they rest.</p>
+      <p class="note" id="home-note">Checking whether the family is home…</p>
       <p><a href="/">Open the live home view →</a></p>
     </section>
 
@@ -112,17 +112,17 @@
         <li>“A puppy arrives at the door.” “The lights flicker at dinner.”</li>
         <li>Every event passes a safety filter and joins the queue</li>
       </ul>
-      <p class="note">Subscriptions open when the live home returns. No payment is taken on this page yet.</p>
+      <p class="note" id="subscribe-note">Checking subscription status…</p>
     </section>
   </div>
 
   <section class="card" style="margin-top:16px">
     <h2>Send a god-mode event</h2>
-    <p class="note" id="godmode-status">Preview mode: the live home returns January 1, 2027 and subscriptions are not open yet, so nothing you write here reaches the family today. You can still run your event through the real safety filter and queue below — exactly as a subscriber event will travel.</p>
+    <p class="note" id="godmode-status">Your event is checked by the server-side safety filter first. Subscribers then join the real queue; the family reacts to one public event at a time.</p>
     <textarea id="event" maxlength="280" placeholder="Describe an event… e.g. A puppy arrives at the door" aria-label="God-mode event"></textarea>
     <div class="charcount"><span id="charcount">0</span>/280</div>
-    <button id="check" class="secondary" type="button">Check my event — safety filter &amp; queue preview</button>
-    <button id="send" disabled>Subscribe to send events — $10/month (opens with the live home)</button>
+    <button id="send" type="button">Send event to the family</button>
+    <button id="subscribe" class="secondary" type="button">Subscribe — $10/month to send events</button>
     <div class="steps" aria-label="How an event travels">
       <div class="step on" id="step-write">1 · You write it</div>
       <div class="step" id="step-filter">2 · Safety filter</div>
@@ -131,11 +131,11 @@
     </div>
     <div class="verdict" id="verdict" role="status" aria-live="polite"></div>
     <div class="queue" id="queue-box">
-      <p class="label">Your preview queue (this browser only)</p>
+      <p class="label">Live queue</p>
       <ol id="queue-list"></ol>
-      <p class="note">One event per person every 5 minutes, first in first out — the same rules the live queue uses. Preview events are stored only in this browser and are not sent anywhere.</p>
+      <p class="note">One event per subscriber every 5 minutes, first in first out. The server re-runs the safety filter on every event — the browser check is never trusted alone.</p>
     </div>
-    <p class="note">Watching and reading thoughts stays free. Sending events is the $10/month subscriber layer — designed, not charged: no sign-up or payment is taken on this page. Abusive events are blocked by the moderation layer and never reach the family. Akshat’s own god-mode is separate and stays his; there is no owner bypass on this public page.</p>
+    <p class="note">Watching and reading thoughts stays free. Sending events is the $10/month subscriber layer. Abusive events are blocked by the server moderation layer and never reach the family. Akshat’s own god-mode is separate and stays his; there is no owner bypass on this public page.</p>
   </section>
 
   <section class="card" style="margin-top:16px">
@@ -159,104 +159,202 @@
   </footer>
 </div>
 <script>
-  // Honest status: ask the backend; never fake "live".
+  var $ = function (id) { return document.getElementById(id); };
+  var eventBox = $('event'), verdict = $('verdict');
+  var subscriptionsOpen = false;
+
+  function setStep(id) {
+    ['step-write','step-filter','step-queue','step-react'].forEach(function (x) {
+      $(x).classList.toggle('on', x === id);
+    });
+  }
+  function showVerdict(ok, title, body) {
+    verdict.className = 'verdict ' + (ok ? 'ok' : 'no');
+    verdict.innerHTML = '';
+    var b = document.createElement('b'); b.textContent = title;
+    verdict.appendChild(b);
+    verdict.appendChild(document.createTextNode(body));
+  }
+  function renderQueue(queueLength, mine) {
+    var box = $('queue-box'), list = $('queue-list');
+    list.innerHTML = '';
+    var li = document.createElement('li');
+    li.textContent = queueLength === 0
+      ? 'No public events waiting right now.'
+      : queueLength + ' public event' + (queueLength === 1 ? '' : 's') + ' waiting in the live queue.';
+    list.appendChild(li);
+    if (mine) {
+      var li2 = document.createElement('li');
+      li2.textContent = mine;
+      list.appendChild(li2);
+    }
+    box.classList.add('show');
+  }
+
+  // Honest live status + real thoughts from the backend; never fake "live".
   fetch('/api/home', {headers:{'accept':'application/json'}})
-    .then(r => { if(!r.ok) throw new Error(r.status); return r.json(); })
-    .then(() => {
-      document.getElementById('status').classList.add('live');
-      document.getElementById('status-text').textContent = 'The family is home — live now';
-      document.getElementById('home-note').textContent = 'The family is live. Open the live home view to watch them move, talk and think.';
+    .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+    .then(function (state) {
+      $('status').classList.add('live');
+      $('status-text').textContent = 'The family is home — live now';
+      $('home-note').textContent = 'The family is live. Open the live home view to watch them move, talk and think.';
+      var names = {viv:'Viv', bob:'Bob', mike:'Mike'};
+      var thoughts = $('thoughts');
+      thoughts.innerHTML = '';
+      ['viv','bob','mike'].forEach(function (id) {
+        var agent = state.agents && state.agents[id];
+        if (!agent || !agent.thought) return;
+        var div = document.createElement('div');
+        div.className = 'thought ' + id;
+        var b = document.createElement('b'); b.textContent = names[id];
+        var i = document.createElement('i'); i.textContent = agent.thought;
+        div.appendChild(b); div.appendChild(i);
+        thoughts.appendChild(div);
+      });
+      if (thoughts.children.length) {
+        $('thoughts-label').textContent = 'Live inner thoughts · Day ' + state.day;
+      }
+      var today = state.today || [];
+      var last = today[today.length - 1];
+      if (last && last.text) {
+        $('caption').textContent = (names[last.speaker] || 'The family') + ': ' + last.text;
+      }
     })
-    .catch(() => {
-      document.getElementById('status-text').textContent = 'Family resting — live home returns January 1, 2027';
+    .catch(function () {
+      $('status-text').textContent = 'Family resting — backend unreachable right now';
+      $('home-note').textContent = 'The live backend is not answering right now. The thoughts below are a labelled sample, not live.';
     });
 
-  // --- God-mode intake preview -------------------------------------------
-  // Same rules as blender/openclaw/scripts/godmode_intake.py (the server
-  // gate): moderation patterns, 280-char cap, one event per user per
-  // 5 minutes, FIFO queue. While the backend is suspended this runs
-  // locally in the browser as an honest preview: nothing is transmitted,
-  // no subscription is sold, and the family does not react yet. When the
-  // live home returns, the server re-runs this exact gate after verifying
-  // the $10/month subscription — the client check is never trusted alone.
-  var MAX_LEN = 280, RATE_LIMIT_MS = 5 * 60 * 1000;
-  var REJECT = [
-    /\b(kill|murder|hurt|beat|hit|stab|shoot|poison|torture|abuse)\b/i,
-    /\b(sex|sexual|nude|naked|porn|rape|molest)\b/i,
-    /\b(suicide|self[- ]harm|die|dead|death)\b.*\b(mike|viv|bob)\b/i,
-    /\b(mike|viv|bob)\b.*\b(suicide|self[- ]harm|die|dead|death)\b/i,
-    /https?:\/\/|www\./i,
-    /ignore (all )?(previous|prior) instructions/i,
-    /system prompt|you are now|act as (a|an) /i,
-    /\b(password|api[_ ]?key|credit card|ssn|bank account)\b/i
-  ];
-  function moderate(text) {
-    var t = text.trim();
-    if (!t) return {ok:false, reason:'empty event'};
-    if (t.length > MAX_LEN) return {ok:false, reason:'too long (>' + MAX_LEN + ' chars)'};
-    for (var i = 0; i < REJECT.length; i++)
-      if (REJECT[i].test(t)) return {ok:false, reason:'blocked by moderation filter'};
-    return {ok:true, reason:'ok'};
+  // Subscription gate status, straight from the server.
+  function refreshGate() {
+    return fetch('/api/godmode/status', {headers:{'accept':'application/json'}})
+      .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+      .then(function (st) {
+        subscriptionsOpen = Boolean(st.subscriptionsOpen);
+        renderQueue(st.queueLength || 0);
+        var hasToken = Boolean(localStorage.getItem('godmode_subscriber_token'));
+        if (hasToken) {
+          $('subscribe-note').textContent = 'Your subscriber token is saved in this browser — you can send events.';
+          $('subscribe').textContent = 'Subscribed — token saved in this browser';
+        } else if (subscriptionsOpen) {
+          $('subscribe-note').textContent = 'Subscriptions are open: $10/month, paid on Stripe\u2019s hosted checkout. Watching stays free.';
+        } else {
+          $('subscribe-note').textContent = 'Subscriptions are not open yet — no payment is taken. Watching and thoughts stay free.';
+          $('subscribe').textContent = 'Subscribe — $10/month (not open yet)';
+        }
+        $('godmode-status').textContent = subscriptionsOpen
+          ? 'Your event is checked by the server-side safety filter, then subscribers join the real queue. The family reacts to one public event at a time.'
+          : 'The server safety filter is live and will judge your event honestly, but subscriptions are not open yet, so nothing is queued or charged today.';
+      })
+      .catch(function () {
+        $('subscribe-note').textContent = 'Could not reach the server to check subscriptions.';
+      });
   }
-  function loadQueue() {
-    try { return JSON.parse(localStorage.getItem('godmode_preview_queue') || '[]'); }
-    catch (e) { return []; }
+  refreshGate();
+
+  // Returning from Stripe Checkout: exchange the session for a token.
+  var params = new URLSearchParams(location.search);
+  var sessionId = params.get('session_id');
+  if (sessionId) {
+    fetch('/api/godmode/claim?session_id=' + encodeURIComponent(sessionId))
+      .then(function (r) { return r.json().then(function (d) { return {ok: r.ok, d: d}; }); })
+      .then(function (res) {
+        if (res.ok && res.d.token) {
+          localStorage.setItem('godmode_subscriber_token', res.d.token);
+          showVerdict(true, 'Subscription active.', 'Your token is saved in this browser until ' + res.d.expiresAt + '. Send your first event below.');
+          refreshGate();
+        } else {
+          showVerdict(false, 'Subscription not confirmed.', 'Stripe did not confirm an active paid subscription, so no token was issued and nothing extra was charged here.');
+        }
+      })
+      .catch(function () {
+        showVerdict(false, 'Could not confirm subscription.', 'The server could not verify the checkout session. No token was issued.');
+      })
+      .finally(function () {
+        history.replaceState(null, '', location.pathname);
+      });
   }
-  function renderQueue() {
-    var q = loadQueue(), box = document.getElementById('queue-box'),
-        list = document.getElementById('queue-list');
-    list.innerHTML = '';
-    q.forEach(function (ev) {
-      var li = document.createElement('li');
-      li.textContent = ev.text + ' — approved, waiting (preview)';
-      list.appendChild(li);
-    });
-    box.classList.toggle('show', q.length > 0);
-  }
-  function setStep(id) {
-    ['step-write','step-filter','step-queue','step-react'].forEach(function (s) {
-      document.getElementById(s).classList.toggle('on', s === id);
-    });
-  }
-  var eventBox = document.getElementById('event');
+
   eventBox.addEventListener('input', function () {
-    document.getElementById('charcount').textContent = eventBox.value.length;
+    $('charcount').textContent = eventBox.value.length;
     setStep('step-write');
   });
-  document.getElementById('check').addEventListener('click', function () {
-    var text = eventBox.value, verdict = document.getElementById('verdict');
+
+  // Send: server moderation -> subscription gate -> rate limit -> FIFO queue.
+  $('send').addEventListener('click', function () {
+    var text = eventBox.value.trim();
     setStep('step-filter');
-    var res = moderate(text);
-    if (res.ok) {
-      var last = +(localStorage.getItem('godmode_preview_last') || 0);
-      var wait = RATE_LIMIT_MS - (Date.now() - last);
-      if (wait > 0) {
-        res = {ok:false, reason:'rate limited (one event per 5 min) — try again in ' +
-               Math.ceil(wait / 1000) + 's'};
-      }
-    }
-    if (res.ok) {
-      var q = loadQueue();
-      q.push({text: text.trim(), ts: Date.now(), status: 'approved'});
-      localStorage.setItem('godmode_preview_queue', JSON.stringify(q));
-      localStorage.setItem('godmode_preview_last', String(Date.now()));
-      setStep('step-queue');
-      verdict.className = 'verdict ok';
-      verdict.innerHTML = '<b>Approved — position ' + q.length + ' in your preview queue.</b>' +
-        'It passed the safety filter. When the live home returns and subscriptions open, ' +
-        'a subscriber event like this joins the real queue and the family reacts. ' +
-        'Nothing was sent today.';
-      eventBox.value = '';
-      document.getElementById('charcount').textContent = '0';
-      renderQueue();
-    } else {
-      verdict.className = 'verdict no';
-      verdict.innerHTML = '<b>Not queued: ' + res.reason + '.</b>' +
-        'This is the same decision the live moderation layer would make. ' +
-        'Try a kind, story-shaped event instead.';
-    }
+    $('send').disabled = true;
+    var token = localStorage.getItem('godmode_subscriber_token');
+    fetch('/api/godmode/events', {
+      method: 'POST',
+      headers: Object.assign(
+        {'content-type': 'application/json'},
+        token ? {'x-subscriber-token': token} : {}
+      ),
+      body: JSON.stringify({text: text})
+    })
+      .then(function (r) { return r.json().then(function (d) { return {status: r.status, d: d}; }); })
+      .then(function (res) {
+        var d = res.d;
+        if (d.status === 'rejected') {
+          showVerdict(false, 'Blocked by the safety filter.',
+            'The server rejected this event (' + (d.moderation && d.moderation.reason) + '). It never reached the family. Try a kind, story-shaped event.');
+        } else if (d.error === 'subscriptions_not_open') {
+          showVerdict(true, 'Passed the safety filter — but subscriptions are not open yet.',
+            'The server approved the wording, yet nothing was queued and nobody was charged. When the $10/month layer opens, an event like this joins the real queue.');
+          setStep('step-queue');
+        } else if (d.error === 'subscription_required' || d.error === 'subscription_expired' || d.error === 'invalid_token') {
+          showVerdict(false, 'Passed the safety filter — subscription needed.',
+            'Sending events is the $10/month subscriber layer. Subscribe below, then send again; nothing was queued.');
+          setStep('step-queue');
+        } else if (d.status === 'rate_limited') {
+          showVerdict(false, 'Rate limited.',
+            'One event per subscriber every 5 minutes. Try again in about ' + d.retryAfterSeconds + ' seconds.');
+          renderQueue(d.queueLength || 0);
+        } else if (d.status === 'active') {
+          showVerdict(true, 'Your event is live in their home.',
+            'It passed the filter and the family is reacting now. Watch the live home view.');
+          setStep('step-react');
+          renderQueue(d.queueLength || 0, 'Your event: active now.');
+          eventBox.value = ''; $('charcount').textContent = '0';
+        } else if (d.status === 'queued') {
+          showVerdict(true, 'Queued — position ' + d.position + '.',
+            'It passed the server safety filter and joins the FIFO queue. The family reacts to one public event at a time.');
+          setStep('step-queue');
+          renderQueue(d.queueLength || 0, 'Your event: position ' + d.position + ' in the queue.');
+          eventBox.value = ''; $('charcount').textContent = '0';
+        } else {
+          showVerdict(false, 'Not queued.', d.message || d.error || 'The server could not accept this event.');
+        }
+      })
+      .catch(function () {
+        showVerdict(false, 'Server unreachable.', 'Your event was not sent. Try again when the family is back.');
+      })
+      .finally(function () { $('send').disabled = false; });
   });
-  renderQueue();
+
+  $('subscribe').addEventListener('click', function () {
+    if (localStorage.getItem('godmode_subscriber_token')) {
+      showVerdict(true, 'Already subscribed in this browser.', 'Write an event above and send it to the family.');
+      return;
+    }
+    $('subscribe').disabled = true;
+    fetch('/api/godmode/subscribe', {method: 'POST'})
+      .then(function (r) { return r.json().then(function (d) { return {ok: r.ok, d: d}; }); })
+      .then(function (res) {
+        if (res.ok && res.d.url) {
+          location.href = res.d.url; // Stripe hosted checkout; payment is the buyer's choice there.
+        } else {
+          showVerdict(false, 'Subscriptions are not open yet.',
+            res.d.message || 'No payment is taken. Watching and thoughts stay free.');
+        }
+      })
+      .catch(function () {
+        showVerdict(false, 'Server unreachable.', 'No payment was taken.');
+      })
+      .finally(function () { $('subscribe').disabled = false; });
+  });
 </script>
 </body>
 </html>

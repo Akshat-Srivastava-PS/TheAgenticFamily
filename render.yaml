@@ -39,3 +39,17 @@ services:
       # Optional Piper fallback paths can be set in the dashboard.
       - key: TTS_PROVIDER
         value: "edge"
+      # Owner god-mode/house controls — generate in the dashboard, never in git.
+      # Until set, owner endpoints fail closed (no public owner bypass).
+      - key: OWNER_TOKEN
+        sync: false
+      # $10/month public god-mode subscriptions (Stripe). All three must be
+      # set before subscriptions open; until then nobody can be charged.
+      - key: STRIPE_SECRET_KEY
+        sync: false
+      - key: STRIPE_PRICE_ID
+        sync: false
+      - key: GODMODE_TOKEN_SECRET
+        sync: false
+      - key: PUBLIC_BASE_URL
+        value: "https://the-agentic-family.vercel.app"
