@@ -48,6 +48,16 @@ never run it public and unauthenticated.
 - Akshat's Render services were bandwidth-suspended until the
   Jan 1, 2027 reset; creation/deploys may be blocked until then.
 - Gemini free tier: content is used to improve Google's products;
+
+
+## Live deployment status (Jan 1, 2027)
+
+- Service created: `agentic-family-openclaw` (Docker, Free instance, root directory `blender/openclaw`, Dockerfile `./deploy/Dockerfile`, health check `/healthz`).
+- URL: https://agentic-family-openclaw.onrender.com
+- `OPENCLAW_GATEWAY_TOKEN` is set in Render (value not recorded here).
+- `GEMINI_API_KEY` is NOT set yet: it could not be transferred safely in the browser session, so it was left unset rather than exposed. Add it in Render > Environment (copy the `agentic-family-openclaw` key from Google AI Studio), then redeploy.
+- First deploy failed for exactly that reason (`GEMINI_API_KEY is not set`); `/healthz` returned 502 and the root did not reach the app, so token rejection at the root is not yet verified. No OOM was observed; the failure was the missing key.
+- Workspace bandwidth suspension had lifted by Jan 1, 2027. No paid plan or card was added.
   fine for the family's public fiction, not private data.
 
 ## Files
